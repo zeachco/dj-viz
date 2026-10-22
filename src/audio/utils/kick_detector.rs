@@ -337,28 +337,6 @@ impl KickDetector {
         [self.bands[0].flux, self.bands[1].flux, self.bands[2].flux]
     }
 
-    /// Reset detector state (useful when switching audio sources)
-    #[allow(dead_code)]
-    pub fn reset(&mut self) {
-        for band in &mut self.bands {
-            *band = BandState::default();
-        }
-        self.time_since_kick = 1.0;
-        self.confidence = 0.0;
-        self.kick_detected = false;
-    }
-
-    /// Update configuration at runtime
-    #[allow(dead_code)]
-    pub fn set_config(&mut self, config: KickDetectorConfig) {
-        self.config = config;
-    }
-
-    /// Get current configuration
-    #[allow(dead_code)]
-    pub fn config(&self) -> &KickDetectorConfig {
-        &self.config
-    }
 }
 
 #[cfg(test)]
