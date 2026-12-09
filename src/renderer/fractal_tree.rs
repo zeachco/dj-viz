@@ -345,10 +345,10 @@ impl FractalTree {
         draw.tri().points(left, bottom, pos).color(color);
         draw.tri().points(pos, bottom, right).color(color);
     }
-}
 
-impl Visualization for FractalTree {
-    fn update(&mut self, analysis: &AudioAnalysis) {
+    /// Advance the tree-growth simulation for one frame:
+    /// branch growth, angle twisting, leaf spawning, forking, and pruning.
+    fn update_tree_growth(&mut self, analysis: &AudioAnalysis) {
         // Detect energy diff peak for dramatic angle changes
         let energy_turn_triggered = analysis.energy_diff.abs() >= ENERGY_TURN_THRESHOLD;
         let should_change_angles = energy_turn_triggered && !self.last_energy_turn_triggered;
@@ -547,6 +547,12 @@ impl Visualization for FractalTree {
 
         self.last_energy_diff = analysis.energy_diff;
         self.last_energy_turn_triggered = energy_turn_triggered;
+    }
+}
+
+impl Visualization for FractalTree {
+    fn update(&mut self, analysis: &AudioAnalysis) {
+        self.update_tree_growth(analysis);
     }
 
     fn draw(&self, draw: &Draw, bounds: Rect) {
