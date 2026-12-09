@@ -59,7 +59,9 @@ pub struct AudioAnalysis {
     pub zoom_direction_shift: bool,
     /// Estimated tempo in beats per minute (smoothed)
     pub bpm: f32,
-    /// Index of the dominant frequency band (0-7, updated max once per second)
+    /// Index of the dominant frequency band (0-7). Averaged over ~8 s and
+    /// switched only when another band clearly wins, so it is stable within
+    /// a repeating music section.
     pub dominant_band: usize,
     /// Steps (frames) since last drastic band change (resets on major energy shift)
     pub last_mark: u32,
@@ -181,8 +183,8 @@ pub struct AudioAnalyzer {
     last_onset_time: f32,      // frame_time of the last onset (for break freezing)
 
     // Dominant band detection
-    dominant_band: usize,           // Current dominant band index
-    last_dominant_update_time: f32, // Last time dominant band was updated
+    dominant_band: usize,      // Current dominant band index
+    dominant_avg: [f32; NUM_BANDS], // Long-run average of each band's absolute level
 
     // Drastic band change detection (last_mark)
     last_mark: u32,                    // Frames since last drastic change
@@ -268,7 +270,7 @@ impl AudioAnalyzer {
             beat_signal_avg: 0.0,
             last_onset_time: 0.0,
             dominant_band: 0,
-            last_dominant_update_time: 0.0,
+            dominant_avg: [0.0; NUM_BANDS],
             last_mark: 600, // Start at max (10 seconds at 60fps)
             reference_bands: [0.0; NUM_BANDS],
             viz_change_cooldown: 0,
@@ -326,6 +328,7 @@ impl AudioAnalyzer {
 
         // Calculate band energies
         let mut bands_raw = [0.0f32; NUM_BANDS];
+        let mut band_rough = [0.0f32; NUM_BANDS]; // Absolute dB-scale level, shared scale across bands
 
         for (i, &(low, high)) in self.band_bins.iter().enumerate() {
             if high > low {
@@ -340,6 +343,7 @@ impl AudioAnalyzer {
                 // Convert to dB scale and do initial rough normalization
                 let db = 10.0 * (avg_energy + 1e-10).log10();
                 let rough_normalized = ((db + 100.0) / 160.0).clamp(0.0, 1.0); // Rough -100 to +60 dB range
+                band_rough[i] = rough_normalized;
 
                 // Adaptive normalization: track min/max of the output (0-1 range)
                 // This creates perceptual adaptation - sustained intensity becomes less intense
@@ -466,20 +470,27 @@ impl AudioAnalyzer {
         self.update_bpm(beat_signal, dt);
         self.prev_beat_signal = beat_signal;
 
-        // Update dominant band (max once per second)
-        const DOMINANT_UPDATE_INTERVAL: f32 = 1.0; // 1 second
-        if self.frame_time - self.last_dominant_update_time >= DOMINANT_UPDATE_INTERVAL {
-            // Find the band with the highest smoothed energy
-            let mut max_band = 0;
-            let mut max_energy = self.smoothed_bands[0];
-            for i in 1..NUM_BANDS {
-                if self.smoothed_bands[i] > max_energy {
-                    max_energy = self.smoothed_bands[i];
-                    max_band = i;
-                }
+        // Update dominant band. Picking the max of the per-frame smoothed
+        // bands had two problems: it flipped every second inside one
+        // repeating 8-bar section, and the per-band adaptive normalization
+        // boosted quiet bands, so a drum-free drop still showed bass and
+        // brilliance as active. Instead, average each band's absolute level
+        // (rough dB scale, one shared scale across bands) over a long time
+        // constant, and switch only when a challenger clearly wins.
+        const DOMINANT_TAU: f32 = 8.0; // ~half an 8-bar section at 128 BPM
+        const DOMINANT_MARGIN: f32 = 0.05; // ~8 dB on the rough scale (1.0 = 160 dB)
+        let dominant_k = 1.0 - (-dt / DOMINANT_TAU).exp();
+        for (avg, &rough) in self.dominant_avg.iter_mut().zip(band_rough.iter()) {
+            *avg += dominant_k * (rough - *avg);
+        }
+        let mut best_band = 0;
+        for i in 1..NUM_BANDS {
+            if self.dominant_avg[i] > self.dominant_avg[best_band] {
+                best_band = i;
             }
-            self.dominant_band = max_band;
-            self.last_dominant_update_time = self.frame_time;
+        }
+        if self.dominant_avg[best_band] > self.dominant_avg[self.dominant_band] + DOMINANT_MARGIN {
+            self.dominant_band = best_band;
         }
 
         // Detect drastic band changes with adaptive threshold
@@ -989,6 +1000,54 @@ mod bpm_probe_tests {
     fn run(fps: f32, bpm: f32, glitch: bool, secs: f32) -> f32 {
         let sig = synth(secs, bpm, glitch);
         run_signal(fps, &sig)
+    }
+
+    /// Synthesize a sustained steady tone (sax-like source, no drums).
+    /// `bin` picks an FFT-bin-aligned frequency so leakage into other
+    /// bands stays minimal.
+    fn synth_tone(total_secs: f32, bin: f32) -> Vec<f32> {
+        let freq = bin * SR / FFT_SIZE as f32;
+        let n = (total_secs * SR) as usize;
+        let mut sig = vec![0.0f32; n];
+        for (i, s) in sig.iter_mut().enumerate() {
+            let ti = i as f32 / SR;
+            *s = (2.0 * std::f32::consts::PI * freq * ti).sin() * 0.5;
+        }
+        sig
+    }
+
+    /// Drive the analyzer over `sig`. Returns the last dominant band index.
+    fn run_dominant(fps: f32, sig: &[f32]) -> usize {
+        let mut analyzer = AudioAnalyzer::with_config(SR, DetectionConfig::default());
+        let mut dom = 0;
+        let frames = (sig.len() as f32 / SR * fps) as usize;
+        let frame_dt = 1.0 / fps;
+        for f in 0..frames {
+            let end = ((f + 1) as f32 / fps * SR) as usize;
+            let start = end.saturating_sub(FFT_SIZE);
+            let a = analyzer.analyze(&sig[start..end], frame_dt);
+            dom = a.dominant_band;
+        }
+        dom
+    }
+
+    #[test]
+    fn dominant_band_follows_sustained_tone() {
+        // A steady tone in MID (bin 47 ~ 1 kHz, band 500-2000 Hz) with no
+        // drums: the dominant band must settle on MID, not flip through
+        // the quiet bands. This is the sax-only-drop case.
+        let sig = synth_tone(25.0, 47.0);
+        let dom = run_dominant(60.0, &sig);
+        assert_eq!(dom, 3, "expected MID (3), got band {dom}");
+    }
+
+    #[test]
+    fn dominant_band_stays_low_for_kick_track() {
+        // 4-on-the-floor kick at 55 Hz: the dominant band must stay in the
+        // low bands (SUB or BASS) for the whole section.
+        let sig = synth(25.0, 127.0, false);
+        let dom = run_dominant(60.0, &sig);
+        assert!(dom <= 1, "expected SUB or BASS, got band {dom}");
     }
 
     #[test]
