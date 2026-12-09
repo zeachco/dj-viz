@@ -4,7 +4,6 @@
 //! visualization, and toggling overlays on/off.
 
 use crate::renderer::VIZ_NAMES;
-use crate::ui::text_picker::{PickerItem, TextPickerState};
 use nannou::prelude::*;
 
 /// Entry representing a visualization in the picker
@@ -14,13 +13,6 @@ pub struct VizEntry {
     pub name: &'static str,
     /// Whether this viz is currently active (primary or overlay)
     pub active: bool,
-}
-
-impl PickerItem for VizEntry {
-    fn display(&self) -> String {
-        let status = if self.active { "[*]" } else { "[ ]" };
-        format!("{} {:2} {}", status, self.index, self.name)
-    }
 }
 
 /// Manages visualization picker state
@@ -95,26 +87,6 @@ impl VizPicker {
 impl Default for VizPicker {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl TextPickerState for VizPicker {
-    type Item = VizEntry;
-
-    fn is_active(&self) -> bool {
-        self.active
-    }
-
-    fn query(&self) -> &str {
-        "" // No search query for viz picker
-    }
-
-    fn filtered_items(&self) -> &[Self::Item] {
-        &self.entries
-    }
-
-    fn selected_index(&self) -> usize {
-        self.selected_idx
     }
 }
 

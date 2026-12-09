@@ -1,5 +1,5 @@
 mod analyzer;
-mod output_capture;
+pub mod output_capture;
 pub mod pipewire;
 mod source_pipe;
 pub mod utils;

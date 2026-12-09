@@ -115,6 +115,13 @@ impl SourcePipe {
             .any(|s| s.name == name && s.state == "RUNNING")
     }
 
+    /// Name and direction of the device currently being captured.
+    pub fn current_device(&self) -> Option<(&str, bool)> {
+        self.devices
+            .get(self.current_device)
+            .map(|d| (d.name.as_str(), d.is_input))
+    }
+
     pub fn list_devices() {
         println!("\n=== Audio Devices ===");
 

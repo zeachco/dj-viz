@@ -15,6 +15,8 @@ pub enum Action {
     SearchCancel,
     SearchMoveUp,
     SearchMoveDown,
+    SearchSwitchLeft,
+    SearchSwitchRight,
     SearchBackspace,
     SearchConfirm,
     SearchProbe,
@@ -117,6 +119,9 @@ pub fn parse_key(key: Key, shift: bool, mode: Mode) -> Option<Action> {
             Key::Escape => Some(Action::SearchCancel),
             Key::Up => Some(Action::SearchMoveUp),
             Key::Down => Some(Action::SearchMoveDown),
+            // Left/right arrows and Tab switch between the two device columns
+            Key::Left | Key::Tab => Some(Action::SearchSwitchLeft),
+            Key::Right => Some(Action::SearchSwitchRight),
             Key::Back => Some(Action::SearchBackspace),
             Key::Return => Some(Action::SearchConfirm),
             // Shift+P probes the live level of every input endpoint.

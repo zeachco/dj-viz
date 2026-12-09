@@ -12,7 +12,7 @@ use std::env;
 use std::path::PathBuf;
 use ui::bindings::{parse_key, Action, Mode};
 use ui::help_overlay::HelpOverlay;
-use ui::text_picker::{draw_text_picker, TextPickerState};
+use ui::device_picker::draw_device_picker;
 use ui::viz_picker::{draw_viz_picker, VizPicker};
 use utils::Config;
 
@@ -299,7 +299,12 @@ fn view(app: &App, model: &Model, frame: Frame) {
     // Draw search overlay directly to frame (not through feedback)
     if model.output_capture.is_active() {
         let search_draw = app.draw();
-        draw_text_picker(&search_draw, bounds, &model.output_capture);
+        draw_device_picker(
+            &search_draw,
+            bounds,
+            &model.output_capture,
+            model.source.current_device(),
+        );
         search_draw.to_frame(app, &frame).unwrap();
     }
 
@@ -362,6 +367,9 @@ fn key_pressed(app: &App, model: &mut Model, key: Key) {
         Some(Action::SearchCancel) => model.output_capture.cancel(),
         Some(Action::SearchMoveUp) => model.output_capture.move_up(),
         Some(Action::SearchMoveDown) => model.output_capture.move_down(),
+        Some(Action::SearchSwitchLeft) | Some(Action::SearchSwitchRight) => {
+            model.output_capture.switch_column()
+        }
         Some(Action::SearchBackspace) => model.output_capture.backspace(),
         Some(Action::SearchInput(c)) => model.output_capture.append_char(c),
         Some(Action::SearchConfirm) => {

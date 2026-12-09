@@ -46,6 +46,7 @@ impl HelpOverlay {
             ("d", "Toggle debug overlay"),
             ("s", "Cycle Rhai scripts"),
             ("/", "Search audio devices"),
+            ("Tab/\u{2190}/\u{2192}", "Switch column (in device search)"),
             ("Shift+P", "Probe live levels (in device search)"),
         ];
 

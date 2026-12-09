@@ -1,10 +1,10 @@
-//! Audio device search and selection UI.
+//! Audio device search and selection state.
 //!
-//! Manages the interactive fuzzy-search overlay for selecting audio input/output
-//! devices at runtime.
+//! Holds the device list for the device picker overlay, split into two
+//! columns: outputs on the left, inputs on the right. One search query
+//! filters both columns.
 
 use super::pipewire::ProbeResult;
-use crate::ui::text_picker::{PickerItem, TextPickerState};
 
 /// Represents an audio device entry for search/selection
 #[derive(Clone, Debug)]
@@ -18,29 +18,29 @@ pub struct AudioDeviceEntry {
     pub probe: Option<ProbeResult>,
 }
 
-impl AudioDeviceEntry {
-    pub fn display(&self) -> String {
-        let tag = if self.is_pipewire {
-            "pw in"
-        } else if self.is_input {
-            "in"
-        } else {
-            "out"
-        };
-        match self.probe {
-            Some(p) => format!("{} {} - {} {}", self.index, tag, self.name, p.display()),
-            None => format!("{} {} - {}", self.index, tag, self.name),
-        }
-    }
+/// Which column the selection is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Output,
+    Input,
 }
 
-/// Manages audio device search and selection state
+/// Manages audio device search and selection state.
 pub struct OutputCapture {
     pub search_active: bool,
     pub query: String,
+    /// All devices, unfiltered.
     pub devices: Vec<AudioDeviceEntry>,
-    pub filtered: Vec<AudioDeviceEntry>,
-    pub selected_idx: usize,
+    /// Filtered outputs (left column).
+    pub outputs: Vec<AudioDeviceEntry>,
+    /// Filtered inputs (right column).
+    pub inputs: Vec<AudioDeviceEntry>,
+    /// Column the selection is in.
+    pub column: Column,
+    /// Selection index inside the output column.
+    pub output_idx: usize,
+    /// Selection index inside the input column.
+    pub input_idx: usize,
 }
 
 impl OutputCapture {
@@ -49,9 +49,17 @@ impl OutputCapture {
             search_active: false,
             query: String::new(),
             devices: Vec::new(),
-            filtered: Vec::new(),
-            selected_idx: 0,
+            outputs: Vec::new(),
+            inputs: Vec::new(),
+            column: Column::Output,
+            output_idx: 0,
+            input_idx: 0,
         }
+    }
+
+    /// Whether the picker overlay is open.
+    pub fn is_active(&self) -> bool {
+        self.search_active
     }
 
     /// Collect all capture endpoints: cpal devices (inputs first, then
@@ -103,26 +111,42 @@ impl OutputCapture {
     pub fn start_search(&mut self) {
         self.devices = Self::collect_devices();
         self.query.clear();
-        self.selected_idx = 0;
+        self.column = Column::Output;
+        self.output_idx = 0;
+        self.input_idx = 0;
         self.filter();
         self.search_active = true;
     }
 
-    /// Filter devices by current query (case-insensitive)
+    /// Filter devices by current query (case-insensitive) into both columns
     pub fn filter(&mut self) {
         let query_lower = self.query.to_lowercase();
-        self.filtered = self
+        let matches = |d: &AudioDeviceEntry| {
+            query_lower.is_empty() || d.name.to_lowercase().contains(&query_lower)
+        };
+        self.outputs = self
             .devices
             .iter()
-            .filter(|device| {
-                query_lower.is_empty() || device.name.to_lowercase().contains(&query_lower)
-            })
+            .filter(|d| !d.is_input && matches(d))
+            .cloned()
+            .collect();
+        self.inputs = self
+            .devices
+            .iter()
+            .filter(|d| d.is_input && matches(d))
             .cloned()
             .collect();
 
-        // Reset selection if out of bounds
-        if self.selected_idx >= self.filtered.len() {
-            self.selected_idx = 0;
+        self.clamp_selection();
+    }
+
+    /// Keep both column indices inside their lists
+    fn clamp_selection(&mut self) {
+        if self.output_idx >= self.outputs.len() {
+            self.output_idx = self.outputs.len().saturating_sub(1);
+        }
+        if self.input_idx >= self.inputs.len() {
+            self.input_idx = self.inputs.len().saturating_sub(1);
         }
     }
 
@@ -138,24 +162,55 @@ impl OutputCapture {
         self.filter();
     }
 
-    /// Move selection up (cycles)
-    pub fn move_up(&mut self) {
-        if self.filtered.is_empty() {
-            return;
-        }
-        if self.selected_idx == 0 {
-            self.selected_idx = self.filtered.len() - 1;
-        } else {
-            self.selected_idx -= 1;
+    /// The filtered list of the active column
+    pub fn active_list(&self) -> &[AudioDeviceEntry] {
+        match self.column {
+            Column::Output => &self.outputs,
+            Column::Input => &self.inputs,
         }
     }
 
-    /// Move selection down (cycles)
-    pub fn move_down(&mut self) {
-        if self.filtered.is_empty() {
+    /// The selection index inside the active column
+    pub fn active_idx(&self) -> usize {
+        match self.column {
+            Column::Output => self.output_idx,
+            Column::Input => self.input_idx,
+        }
+    }
+
+    fn set_active_idx(&mut self, idx: usize) {
+        match self.column {
+            Column::Output => self.output_idx = idx,
+            Column::Input => self.input_idx = idx,
+        }
+    }
+
+    /// Move selection up inside the active column (cycles)
+    pub fn move_up(&mut self) {
+        let len = self.active_list().len();
+        if len == 0 {
             return;
         }
-        self.selected_idx = (self.selected_idx + 1) % self.filtered.len();
+        let idx = self.active_idx();
+        self.set_active_idx(if idx == 0 { len - 1 } else { idx - 1 });
+    }
+
+    /// Move selection down inside the active column (cycles)
+    pub fn move_down(&mut self) {
+        let len = self.active_list().len();
+        if len == 0 {
+            return;
+        }
+        self.set_active_idx((self.active_idx() + 1) % len);
+    }
+
+    /// Move the selection to the other column (no-op if it is empty)
+    pub fn switch_column(&mut self) {
+        match self.column {
+            Column::Output if !self.inputs.is_empty() => self.column = Column::Input,
+            Column::Input if !self.outputs.is_empty() => self.column = Column::Output,
+            _ => {}
+        }
     }
 
     /// Cancel search mode
@@ -163,13 +218,16 @@ impl OutputCapture {
         self.search_active = false;
         self.query.clear();
         self.devices.clear();
-        self.filtered.clear();
-        self.selected_idx = 0;
+        self.outputs.clear();
+        self.inputs.clear();
+        self.column = Column::Output;
+        self.output_idx = 0;
+        self.input_idx = 0;
     }
 
     /// Get the currently selected device
     pub fn selected(&self) -> Option<&AudioDeviceEntry> {
-        self.filtered.get(self.selected_idx)
+        self.active_list().get(self.active_idx())
     }
 
     /// Select the current item and leave search mode.
@@ -183,31 +241,5 @@ impl OutputCapture {
 impl Default for OutputCapture {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl PickerItem for AudioDeviceEntry {
-    fn display(&self) -> String {
-        self.display()
-    }
-}
-
-impl TextPickerState for OutputCapture {
-    type Item = AudioDeviceEntry;
-
-    fn is_active(&self) -> bool {
-        self.search_active
-    }
-
-    fn query(&self) -> &str {
-        &self.query
-    }
-
-    fn filtered_items(&self) -> &[Self::Item] {
-        &self.filtered
-    }
-
-    fn selected_index(&self) -> usize {
-        self.selected_idx
     }
 }
