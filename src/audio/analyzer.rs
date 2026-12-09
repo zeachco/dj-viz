@@ -452,112 +452,7 @@ impl AudioAnalyzer {
         // BPM detection using bass onset detection
         // Use sub-bass + bass bands for beat detection (where kick drums live)
         let bass_energy = (bands_raw[0] + bands_raw[1]) / 2.0;
-
-        // Update running average of bass energy (very slow adaptation for stability)
-        const BASS_AVG_DECAY: f32 = 0.995; // ~3 seconds to adapt at 60fps
-        self.bass_energy_avg = self.bass_energy_avg * BASS_AVG_DECAY + bass_energy * (1.0 - BASS_AVG_DECAY);
-
-        // Track low bass periods (breaks in techno)
-        const LOW_BASS_THRESHOLD: f32 = 0.15; // Bass below this = likely in a break
-        const BREAK_FRAMES: u32 = 30;         // ~0.5 sec of low bass = break
-        if bass_energy < LOW_BASS_THRESHOLD {
-            self.low_bass_frames = self.low_bass_frames.saturating_add(1);
-        } else {
-            self.low_bass_frames = self.low_bass_frames.saturating_sub(2); // Faster recovery
-        }
-        let in_break = self.low_bass_frames > BREAK_FRAMES;
-
-        // During breaks: freeze BPM updates, use locked value
-        // This prevents BPM drift when kicks drop out
-        if in_break {
-            // Don't update beat detection during breaks
-            // Just use the locked BPM (or smoothed if no lock yet)
-            if self.locked_bpm > 0.0 {
-                self.smoothed_bpm = self.locked_bpm;
-            }
-        } else {
-            // Normal beat detection when not in break
-            // Detect beat: bass energy rising sharply above recent average
-            const BEAT_THRESHOLD_RATIO: f32 = 1.5; // Current must be 50% above average
-            const MIN_BASS_FOR_BEAT: f32 = 0.2;    // Minimum absolute bass level
-            let is_onset = bass_energy > self.prev_bass_energy
-                && bass_energy > self.bass_energy_avg * BEAT_THRESHOLD_RATIO
-                && bass_energy > MIN_BASS_FOR_BEAT;
-
-            if is_onset {
-                let time_since_last_beat = self.frame_time - self.last_beat_time;
-
-                // Only count as a beat if enough time has passed (avoid double-counting)
-                // Min 0.3s allows up to 200 BPM, max 1.5s filters out false positives
-                const MIN_BEAT_INTERVAL: f32 = 0.3;
-                const MAX_BEAT_INTERVAL: f32 = 1.5;
-                if time_since_last_beat >= MIN_BEAT_INTERVAL && time_since_last_beat <= MAX_BEAT_INTERVAL {
-                    self.beat_times.push(self.frame_time);
-                    self.last_beat_time = self.frame_time;
-
-                    // Keep only last 16 beats (~8-16 seconds of history for stable BPM)
-                    const MAX_BEAT_HISTORY: usize = 16;
-                    if self.beat_times.len() > MAX_BEAT_HISTORY {
-                        self.beat_times.remove(0);
-                    }
-
-                    // Calculate BPM from intervals between beats
-                    // Require more beats for stable reading
-                    if self.beat_times.len() >= 8 {
-                        let mut intervals = Vec::new();
-                        for i in 1..self.beat_times.len() {
-                            intervals.push(self.beat_times[i] - self.beat_times[i - 1]);
-                        }
-
-                        // Use median interval instead of average (more robust to outliers)
-                        intervals.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                        let median_interval = intervals[intervals.len() / 2];
-
-                        // Convert to BPM (beats per minute)
-                        let instant_bpm = 60.0 / median_interval;
-
-                        // Clamp to reasonable BPM range (60-200)
-                        let clamped_bpm = instant_bpm.clamp(60.0, 200.0);
-
-                        // Check if this reading is consistent with smoothed BPM
-                        let is_consistent = self.smoothed_bpm == 0.0
-                            || (clamped_bpm - self.smoothed_bpm).abs() / self.smoothed_bpm < 0.1;
-
-                        if is_consistent {
-                            self.bpm_confidence = self.bpm_confidence.saturating_add(1);
-                        } else {
-                            self.bpm_confidence = self.bpm_confidence.saturating_sub(1);
-                        }
-
-                        // Update smoothed BPM
-                        if self.smoothed_bpm == 0.0 {
-                            self.smoothed_bpm = clamped_bpm;
-                        } else {
-                            let diff_ratio = (clamped_bpm - self.smoothed_bpm).abs() / self.smoothed_bpm;
-                            if diff_ratio < 0.15 {
-                                // Very close - update normally
-                                self.smoothed_bpm = self.smoothed_bpm * 0.9 + clamped_bpm * 0.1;
-                            } else if diff_ratio < 0.3 {
-                                // Moderately close - update slowly
-                                self.smoothed_bpm = self.smoothed_bpm * 0.95 + clamped_bpm * 0.05;
-                            }
-                            // Larger differences ignored
-                        }
-
-                        // Lock BPM when we have high confidence (consistent readings)
-                        // This value persists through breaks
-                        const CONFIDENCE_THRESHOLD: u32 = 8; // 8 consistent readings to lock
-                        if self.bpm_confidence >= CONFIDENCE_THRESHOLD {
-                            self.locked_bpm = self.smoothed_bpm;
-                        }
-                    }
-                } else if time_since_last_beat > MAX_BEAT_INTERVAL {
-                    // Reset beat tracking if too long since last beat
-                    self.last_beat_time = self.frame_time;
-                }
-            }
-        }
-
+        self.update_bpm(bass_energy);
         self.prev_bass_energy = bass_energy;
 
         // Update dominant band (max once per second)
@@ -688,6 +583,119 @@ impl AudioAnalyzer {
 
         self.last_analysis.clone()
     }
+
+    /// BPM detection from bass onsets: break freezing, onset counting,
+    /// median-interval BPM, confidence smoothing, and lock.
+    ///
+    /// Called once per frame with the current bass energy (sub-bass + bass average).
+    fn update_bpm(&mut self, bass_energy: f32) {
+        // Update running average of bass energy (very slow adaptation for stability)
+        const BASS_AVG_DECAY: f32 = 0.995; // ~3 seconds to adapt at 60fps
+        self.bass_energy_avg =
+            self.bass_energy_avg * BASS_AVG_DECAY + bass_energy * (1.0 - BASS_AVG_DECAY);
+
+        // Track low bass periods (breaks in techno)
+        const LOW_BASS_THRESHOLD: f32 = 0.15; // Bass below this = likely in a break
+        const BREAK_FRAMES: u32 = 30; // ~0.5 sec of low bass = break
+        if bass_energy < LOW_BASS_THRESHOLD {
+            self.low_bass_frames = self.low_bass_frames.saturating_add(1);
+        } else {
+            self.low_bass_frames = self.low_bass_frames.saturating_sub(2); // Faster recovery
+        }
+
+        // During breaks: freeze BPM updates and use the locked value (or the
+        // smoothed one if there is no lock yet). This prevents BPM drift when
+        // kicks drop out.
+        if self.low_bass_frames > BREAK_FRAMES {
+            if self.locked_bpm > 0.0 {
+                self.smoothed_bpm = self.locked_bpm;
+            }
+            return;
+        }
+
+        // Beat onset: bass energy rising sharply above the recent average
+        const BEAT_THRESHOLD_RATIO: f32 = 1.5; // Current must be 50% above average
+        const MIN_BASS_FOR_BEAT: f32 = 0.2; // Minimum absolute bass level
+        let is_onset = bass_energy > self.prev_bass_energy
+            && bass_energy > self.bass_energy_avg * BEAT_THRESHOLD_RATIO
+            && bass_energy > MIN_BASS_FOR_BEAT;
+        if !is_onset {
+            return;
+        }
+
+        let time_since_last_beat = self.frame_time - self.last_beat_time;
+        const MIN_BEAT_INTERVAL: f32 = 0.3; // Min 0.3s allows up to 200 BPM
+        const MAX_BEAT_INTERVAL: f32 = 1.5; // Max 1.5s filters out false positives
+        if time_since_last_beat > MAX_BEAT_INTERVAL {
+            // Too long since the last beat: reset beat tracking
+            self.last_beat_time = self.frame_time;
+            return;
+        }
+        if time_since_last_beat < MIN_BEAT_INTERVAL {
+            // Too soon to count (avoids double-counting one kick)
+            return;
+        }
+
+        self.beat_times.push(self.frame_time);
+        self.last_beat_time = self.frame_time;
+
+        // Keep only the last 16 beats (~8-16 seconds of history for a stable BPM)
+        const MAX_BEAT_HISTORY: usize = 16;
+        if self.beat_times.len() > MAX_BEAT_HISTORY {
+            self.beat_times.remove(0);
+        }
+
+        // Require enough beats for a stable reading
+        const MIN_BEATS_FOR_BPM: usize = 8;
+        if self.beat_times.len() < MIN_BEATS_FOR_BPM {
+            return;
+        }
+
+        // Median interval between beats (more robust to outliers than the mean)
+        let mut intervals: Vec<f32> = self.beat_times.windows(2).map(|w| w[1] - w[0]).collect();
+        intervals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median_interval = intervals[intervals.len() / 2];
+
+        // Convert to BPM and clamp to a reasonable range
+        const BPM_MIN: f32 = 60.0;
+        const BPM_MAX: f32 = 200.0;
+        let clamped_bpm = (60.0 / median_interval).clamp(BPM_MIN, BPM_MAX);
+
+        // Confidence: reward readings consistent with the smoothed BPM
+        const CONSISTENCY_RATIO: f32 = 0.1;
+        let is_consistent = self.smoothed_bpm == 0.0
+            || (clamped_bpm - self.smoothed_bpm).abs() / self.smoothed_bpm < CONSISTENCY_RATIO;
+        if is_consistent {
+            self.bpm_confidence = self.bpm_confidence.saturating_add(1);
+        } else {
+            self.bpm_confidence = self.bpm_confidence.saturating_sub(1);
+        }
+
+        // Smooth toward the new reading; larger differences are ignored
+        const FAST_UPDATE_RATIO: f32 = 0.15;
+        const SLOW_UPDATE_RATIO: f32 = 0.3;
+        if self.smoothed_bpm == 0.0 {
+            self.smoothed_bpm = clamped_bpm;
+        } else {
+            let diff_ratio = (clamped_bpm - self.smoothed_bpm).abs() / self.smoothed_bpm;
+            if diff_ratio < FAST_UPDATE_RATIO {
+                // Very close - update normally
+                self.smoothed_bpm = self.smoothed_bpm * 0.9 + clamped_bpm * 0.1;
+            } else if diff_ratio < SLOW_UPDATE_RATIO {
+                // Moderately close - update slowly
+                self.smoothed_bpm = self.smoothed_bpm * 0.95 + clamped_bpm * 0.05;
+            }
+            // Larger differences ignored
+        }
+
+        // Lock BPM when we have high confidence (consistent readings).
+        // This value persists through breaks.
+        const CONFIDENCE_THRESHOLD: u32 = 8; // 8 consistent readings to lock
+        if self.bpm_confidence >= CONFIDENCE_THRESHOLD {
+            self.locked_bpm = self.smoothed_bpm;
+        }
+    }
+
 
     fn detect_transition(&mut self, energy: f32, bands: &[f32; NUM_BANDS]) -> bool {
         // High frequency ratio
