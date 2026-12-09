@@ -10,7 +10,7 @@ use renderer::{FeedbackRenderer, Renderer, Resolution, ScriptManager};
 use std::cell::RefCell;
 use std::env;
 use std::path::PathBuf;
-use ui::bindings::{parse_key, Action};
+use ui::bindings::{parse_key, Action, Mode};
 use ui::help_overlay::HelpOverlay;
 use ui::text_picker::{draw_text_picker, TextPickerState};
 use ui::viz_picker::{draw_viz_picker, VizPicker};
@@ -275,12 +275,15 @@ fn raw_event(_app: &App, model: &mut Model, event: &WindowEvent) {
 }
 
 fn key_pressed(app: &App, model: &mut Model, key: Key) {
-    let action = parse_key(
-        key,
-        app.keys.mods.shift(),
-        model.output_capture.search_active,
-        model.viz_picker.active,
-    );
+    // Search takes priority over the picker, matching the old parameter order
+    let mode = if model.output_capture.search_active {
+        Mode::Search
+    } else if model.viz_picker.active {
+        Mode::VizPicker
+    } else {
+        Mode::Normal
+    };
+    let action = parse_key(key, app.keys.mods.shift(), mode);
 
     match action {
         Some(Action::Quit) => app.quit(),

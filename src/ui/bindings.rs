@@ -87,20 +87,31 @@ pub fn key_to_char(key: Key, shift: bool) -> Option<char> {
     })
 }
 
-/// Parse a key into an action based on current mode
-pub fn parse_key(key: Key, shift: bool, search_active: bool, viz_picker_active: bool) -> Option<Action> {
+/// UI mode that decides which key bindings are active.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Normal visualization mode.
+    Normal,
+    /// Audio device search overlay is open (takes priority over the picker).
+    Search,
+    /// Visualization picker overlay is open.
+    VizPicker,
+}
+
+/// Parse a key into an action based on the current UI mode.
+pub fn parse_key(key: Key, shift: bool, mode: Mode) -> Option<Action> {
     // Global quit key
     if key == Key::Q {
         return Some(Action::Quit);
     }
 
     // Help toggle (works in all modes except search)
-    if !search_active && key == Key::H {
+    if mode != Mode::Search && key == Key::H {
         return Some(Action::ShowHelp);
     }
 
     // Search mode bindings (audio device search)
-    if search_active {
+    if mode == Mode::Search {
         return match key {
             Key::Escape => Some(Action::SearchCancel),
             Key::Up => Some(Action::SearchMoveUp),
@@ -112,7 +123,7 @@ pub fn parse_key(key: Key, shift: bool, search_active: bool, viz_picker_active: 
     }
 
     // Viz picker mode bindings
-    if viz_picker_active {
+    if mode == Mode::VizPicker {
         return match key {
             Key::Escape => Some(Action::VizPickerHide),
             Key::Up => Some(Action::VizPickerMoveUp),
