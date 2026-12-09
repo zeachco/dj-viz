@@ -96,13 +96,11 @@ impl FeedbackRenderer {
     ///
     /// # Arguments
     /// * `device` - wgpu device
-    /// * `queue` - wgpu queue (needed for initial uniform upload)
     /// * `size` - texture dimensions [width, height]
     /// * `window_sample_count` - MSAA sample count of the window
     /// * `window_format` - texture format of the window
     pub fn new(
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
         size: [u32; 2],
         window_sample_count: u32,
         window_format: wgpu::TextureFormat,
@@ -112,6 +110,85 @@ impl FeedbackRenderer {
         let scale = 1.003; // Slight zoom out for spiral effect
 
         // Create two textures for ping-pong
+        let (textures, texture_views, draw_renderer) = Self::create_ping_pong(device, size);
+
+        // Create sampler
+        let sampler = Self::create_sampler(device);
+
+        // Create uniform buffer
+        let uniform_buffer = Self::create_uniform_buffer(device, fade, scale);
+
+        // Create bind group layout
+        let bind_group_layout = Self::create_bind_group_layout(device);
+
+        // Create bind groups for each texture
+        let bind_groups = [
+            Self::create_bind_group(
+                device,
+                &bind_group_layout,
+                &texture_views[0],
+                &sampler,
+                &uniform_buffer,
+            ),
+            Self::create_bind_group(
+                device,
+                &bind_group_layout,
+                &texture_views[1],
+                &sampler,
+                &uniform_buffer,
+            ),
+        ];
+
+        // Create fullscreen quad buffer
+        let fullscreen_quad = Self::create_fullscreen_quad(device);
+
+        // Create render pipeline
+        let fade_pipeline = Self::create_fade_pipeline(device, &bind_group_layout);
+
+        // Create reshaper for final output (Bgra8UnormSrgb requires float filterable)
+        let reshaper = Self::create_reshaper(
+            device,
+            &texture_views[0],
+            window_sample_count,
+            window_format,
+        );
+
+        // Create overlay textures
+        let (overlay_textures, overlay_texture_views, overlay_draw_renderers) =
+            Self::create_overlays(device, size);
+
+        // Create burn blend shader and pipeline
+        let (burn_bind_group_layout, burn_pipeline) = Self::create_burn_pipeline(device);
+
+        Self {
+            textures,
+            texture_views,
+            current_idx: 0,
+            draw_renderer,
+            fade_pipeline,
+            bind_group_layout,
+            bind_groups,
+            fullscreen_quad,
+            sampler,
+            uniform_buffer,
+            overlay_textures,
+            overlay_texture_views,
+            overlay_draw_renderers,
+            burn_pipeline,
+            burn_bind_group_layout,
+            reshaper,
+            fade,
+            scale,
+            size,
+        }
+    }
+
+    /// Create the two ping-pong textures and the draw renderer that renders
+    /// nannou Draw into the first texture.
+    fn create_ping_pong(
+        device: &wgpu::Device,
+        size: [u32; 2],
+    ) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2], nannou::draw::Renderer) {
         let textures = [
             Self::create_texture(device, size),
             Self::create_texture(device, size),
@@ -122,28 +199,33 @@ impl FeedbackRenderer {
         let draw_renderer = nannou::draw::RendererBuilder::new()
             .build_from_texture_descriptor(device, textures[0].descriptor());
 
-        // Create sampler
+        (textures, texture_views, draw_renderer)
+    }
+
+    fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
         let sampler_desc = wgpu::SamplerBuilder::new()
             .mag_filter(wgpu::FilterMode::Linear)
             .min_filter(wgpu::FilterMode::Linear)
             .address_mode(wgpu::AddressMode::ClampToEdge)
             .into_descriptor();
-        let sampler = device.create_sampler(&sampler_desc);
+        device.create_sampler(&sampler_desc)
+    }
 
-        // Create uniform buffer
+    fn create_uniform_buffer(device: &wgpu::Device, fade: f32, scale: f32) -> wgpu::Buffer {
         let uniforms = Uniforms {
             fade,
             scale,
             _padding: [0.0; 2],
         };
-        let uniform_buffer = device.create_buffer_init(&wgpu::BufferInitDescriptor {
+        device.create_buffer_init(&wgpu::BufferInitDescriptor {
             label: Some("Feedback Uniforms"),
             contents: bytemuck::cast_slice(&[uniforms]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        })
+    }
 
-        // Create bind group layout
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Feedback Bind Group Layout"),
             entries: &[
                 // Texture
@@ -176,33 +258,21 @@ impl FeedbackRenderer {
                     count: None,
                 },
             ],
-        });
+        })
+    }
 
-        // Create bind groups for each texture
-        let bind_groups = [
-            Self::create_bind_group(
-                device,
-                &bind_group_layout,
-                &texture_views[0],
-                &sampler,
-                &uniform_buffer,
-            ),
-            Self::create_bind_group(
-                device,
-                &bind_group_layout,
-                &texture_views[1],
-                &sampler,
-                &uniform_buffer,
-            ),
-        ];
-
-        // Create fullscreen quad buffer
-        let fullscreen_quad = device.create_buffer_init(&wgpu::BufferInitDescriptor {
+    fn create_fullscreen_quad(device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer_init(&wgpu::BufferInitDescriptor {
             label: Some("Fullscreen Quad"),
             contents: bytemuck::cast_slice(&FULLSCREEN_QUAD),
             usage: wgpu::BufferUsages::VERTEX,
-        });
+        })
+    }
 
+    fn create_fade_pipeline(
+        device: &wgpu::Device,
+        bind_group_layout: &wgpu::BindGroupLayout,
+    ) -> wgpu::RenderPipeline {
         // Load and create shader
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Feedback Shader"),
@@ -212,12 +282,12 @@ impl FeedbackRenderer {
         // Create pipeline layout
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Feedback Pipeline Layout"),
-            bind_group_layouts: &[&bind_group_layout],
+            bind_group_layouts: &[bind_group_layout],
             push_constant_ranges: &[],
         });
 
         // Create render pipeline
-        let fade_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Feedback Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -256,18 +326,33 @@ impl FeedbackRenderer {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
-        });
+        })
+    }
 
-        // Create reshaper for final output (Bgra8UnormSrgb requires float filterable)
-        let reshaper = wgpu::TextureReshaper::new(
+    fn create_reshaper(
+        device: &wgpu::Device,
+        texture_view: &wgpu::TextureView,
+        window_sample_count: u32,
+        window_format: wgpu::TextureFormat,
+    ) -> wgpu::TextureReshaper {
+        wgpu::TextureReshaper::new(
             device,
-            &texture_views[0],
+            texture_view,
             1,
             wgpu::TextureSampleType::Float { filterable: true },
             window_sample_count,
             window_format,
-        );
+        )
+    }
 
+    fn create_overlays(
+        device: &wgpu::Device,
+        size: [u32; 2],
+    ) -> (
+        Vec<wgpu::Texture>,
+        Vec<wgpu::TextureView>,
+        Vec<nannou::draw::Renderer>,
+    ) {
         // Create overlay textures
         let overlay_textures: Vec<wgpu::Texture> = (0..MAX_OVERLAYS)
             .map(|_| Self::create_texture(device, size))
@@ -281,8 +366,12 @@ impl FeedbackRenderer {
                     .build_from_texture_descriptor(device, t.descriptor())
             })
             .collect();
+        (overlay_textures, overlay_texture_views, overlay_draw_renderers)
+    }
 
-        // Create burn blend shader and pipeline
+    fn create_burn_pipeline(
+        device: &wgpu::Device,
+    ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
         let burn_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Burn Blend Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/burn_blend.wgsl").into()),
@@ -371,27 +460,7 @@ impl FeedbackRenderer {
             multiview: None,
         });
 
-        Self {
-            textures,
-            texture_views,
-            current_idx: 0,
-            draw_renderer,
-            fade_pipeline,
-            bind_group_layout,
-            bind_groups,
-            fullscreen_quad,
-            sampler,
-            uniform_buffer,
-            overlay_textures,
-            overlay_texture_views,
-            overlay_draw_renderers,
-            burn_pipeline,
-            burn_bind_group_layout,
-            reshaper,
-            fade,
-            scale,
-            size,
-        }
+        (burn_bind_group_layout, burn_pipeline)
     }
 
     fn create_texture(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {

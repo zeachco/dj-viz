@@ -80,7 +80,6 @@ fn model(app: &App) -> Model {
         window.set_cursor_visible(false);
     }
     let device = window.device();
-    let queue = window.queue();
     let size = window.inner_size_pixels();
     let sample_count = window.msaa_samples();
 
@@ -93,7 +92,6 @@ fn model(app: &App) -> Model {
     // Create feedback renderer
     let feedback = FeedbackRenderer::new(
         device,
-        queue,
         [size.0, size.1],
         sample_count,
         Frame::TEXTURE_FORMAT,
