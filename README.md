@@ -68,6 +68,8 @@ Binaries will be in `target/<target>/release/dj-viz`.
 cargo run --release        # Run fullscreen
 cargo run                  # Run in debug window (400x300)
 cargo run -- --audio-info  # Print audio device info
+cargo run -- --probe       # Measure the live level of every PipeWire source
+cargo run -- --test-capture <source-name>  # Record 3 s, exit 0 if audible
 ```
 
 ## Controls
@@ -103,7 +105,46 @@ Press `/` to open an interactive device search interface:
 | `Backspace` | Delete last character |
 | `Up/Down` | Navigate results |
 | `Enter` | Select device |
+| `Shift+P` | Measure the live level of every PipeWire source |
 | `Escape` | Cancel search |
+
+The list contains three kinds of entries:
+
+- **PipeWire sources** (tagged `pipewire source` or `pw in`): every real
+  device, seen through PipeWire. Outputs appear as `.monitor` sources —
+  these are the only way to capture app audio like Spotify on Linux.
+- **Input devices** and **output devices** from the audio library (cpal).
+  On Linux these come from ALSA and do not include PipeWire monitor
+  sources.
+
+`Shift+P` records 500 ms from every PipeWire source in parallel and prints
+a level for each one: `silent` (nothing), `noise` (analog hiss) or `LIVE`
+(real signal). Use it to find which device is actually producing sound.
+
+From the command line, the same measurement is available without opening
+the window:
+
+```bash
+cargo run -- --probe
+```
+
+### Capturing App Audio on Linux (PipeWire)
+
+Apps like Spotify play through a PipeWire **sink**. To capture that audio,
+record from the sink's **monitor source** (the name ends in `.monitor`).
+These sources do not exist in ALSA, so dj-viz lists them separately and
+captures them with `parec`.
+
+- At startup dj-viz picks the first monitor source that is already
+  playing (`RUNNING`), so if Spotify is playing you usually get audio
+  without touching anything.
+- Press `/`, search for the sink name (for example `C6`), and press
+  `Shift+P` to see which sources carry signal before you select one.
+- `--test-capture <source-name>` captures for 3 seconds and exits with
+  status 0 if it heard something. Useful for scripts.
+
+If you prefer the manual route, a null sink plus a loopback module also
+works (see `RUNBOOK.md`), but it is no longer required.
 
 ### macOS Audio Capture Setup
 
@@ -130,23 +171,10 @@ Then create a **Multi-Output Device** in Audio MIDI Setup:
 
 Now dj-viz can capture system audio by selecting BlackHole as the input device (press `/` and search for "blackhole").
 
-### PipeWire Stream Search (Linux)
-
-Press `/` to open the stream search interface for capturing audio from specific applications (like Spotify):
-
-| Key | Action |
-|-----|--------|
-| Type | Filter streams by name |
-| `Backspace` | Delete last character |
-| `Up/Down` | Navigate results (cycles) |
-| `Enter` | Select and auto-connect |
-| `Escape` | Cancel search |
-
-The search shows both output and input PipeWire ports, with outputs listed first. Selected streams are auto-connected via `pw-link` and saved to config.
-
 ## Configuration
 
-Audio device and PipeWire stream selections are saved to `~/.dj-viz.toml`.
+The selected audio device is saved to `~/.dj-viz.toml` (`last_device` and
+`last_device_is_input`) and reused on the next start.
 
 ## Screenshots
 

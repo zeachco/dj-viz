@@ -8,21 +8,26 @@ use cpal::{Device, Stream, StreamConfig};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::{pipewire, NamedSource, SourceKind};
 use crate::utils::Config;
 
 pub const BUFFER_SIZE: usize = 1024;
 
-pub struct DeviceInfo {
-    pub device: cpal::Device,
-    pub name: String,
-    pub is_input: bool,
+/// An active capture: either a cpal stream or a parec child process.
+///
+/// The inner values are never read directly: dropping this enum drops them,
+/// and their `Drop` impls stop the stream / kill the recorder.
+#[allow(dead_code)]
+enum Capture {
+    Cpal(Stream),
+    PipeWire(pipewire::PwCapture),
 }
 
 pub struct SourcePipe {
     buffer: Arc<Mutex<Vec<f32>>>,
-    devices: Vec<DeviceInfo>,
+    devices: Vec<NamedSource>,
     current_device: usize,
-    _stream: Option<Stream>,
+    capture: Option<Capture>,
     // Auto-gain normalization state
     smoothed_peak: f32,
     target_level: f32,
@@ -44,6 +49,7 @@ impl SourcePipe {
                     .iter()
                     .position(|d| d.name == *name && d.is_input == is_input)
             })
+            .or_else(|| Self::find_live_monitor(&devices))
             .or_else(|| {
                 // Prefer pipewire or pulse input devices (more reliable on Linux)
                 devices
@@ -60,16 +66,22 @@ impl SourcePipe {
             })
             .unwrap_or(0);
 
-        let stream = if !devices.is_empty() {
-            Self::build_stream(&devices[start_index], Arc::clone(&buffer))
+        let capture = if !devices.is_empty() {
+            Self::build_capture(&devices[start_index], Arc::clone(&buffer))
         } else {
             eprintln!("No audio devices found!");
             None
         };
 
-        if let Some(ref _s) = stream {
+        if capture.is_some() {
             let info = &devices[start_index];
-            let device_type = if info.is_input { "input" } else { "output" };
+            let device_type = if info.is_pipewire() {
+                "pipewire source"
+            } else if info.is_input {
+                "input"
+            } else {
+                "output"
+            };
             println!(
                 "[{}] Selected: {} ({})",
                 start_index, info.name, device_type
@@ -80,29 +92,47 @@ impl SourcePipe {
             buffer,
             devices,
             current_device: start_index,
-            _stream: stream,
+            capture,
             smoothed_peak: 0.1, // Start with a reasonable default
             target_level: 0.5,  // Target peak level for normalization
         }
     }
 
+    /// Find a PipeWire monitor source that is currently RUNNING.
+    ///
+    /// A RUNNING `.monitor` source is what an output device (like a USB DAC)
+    /// is playing right now, so it is the best default when nothing was saved
+    /// in the config.
+    fn find_live_monitor(devices: &[NamedSource]) -> Option<usize> {
+        devices.iter().position(|d| {
+            d.is_pipewire() && d.name.ends_with(".monitor") && Self::source_is_running(&d.name)
+        })
+    }
+
+    fn source_is_running(name: &str) -> bool {
+        pipewire::list_sources()
+            .iter()
+            .any(|s| s.name == name && s.state == "RUNNING")
+    }
+
     pub fn list_devices() {
         println!("\n=== Audio Devices ===");
 
-        let mut idx = 0;
-        super::enumerate_named_devices(|_device, name, is_input| {
-            println!("  [{}] {} ({})", idx, name, if is_input { "input" } else { "output" });
-            idx += 1;
-        });
-        println!("Use 0-9 (Shift for +10) to switch devices\n");
+        for (idx, d) in super::enumerate_all().iter().enumerate() {
+            let tag = if d.is_pipewire() {
+                "pipewire source"
+            } else if d.is_input {
+                "input"
+            } else {
+                "output"
+            };
+            println!("  [{}] {} ({})", idx, d.name, tag);
+        }
+        println!("Press / to search and switch devices\n");
     }
 
-    fn collect_devices() -> Vec<DeviceInfo> {
-        let mut devices = Vec::new();
-        super::enumerate_named_devices(|device, name, is_input| {
-            devices.push(DeviceInfo { device, name, is_input });
-        });
-        devices
+    fn collect_devices() -> Vec<NamedSource> {
+        super::enumerate_all()
     }
 
     fn device_timeout() -> Duration {
@@ -138,17 +168,32 @@ impl SourcePipe {
         }
     }
 
-    fn build_stream(
-        device_info: &DeviceInfo,
+    fn build_capture(
+        device_info: &NamedSource,
+        audio_buffer: Arc<Mutex<Vec<f32>>>,
+    ) -> Option<Capture> {
+        match &device_info.kind {
+            SourceKind::PipeWire(name) => {
+                pipewire::PwCapture::start(name, audio_buffer).map(Capture::PipeWire)
+            }
+            SourceKind::Cpal(device) => {
+                Self::build_cpal_stream(device, device_info.is_input, audio_buffer)
+                    .map(Capture::Cpal)
+            }
+        }
+    }
+
+    fn build_cpal_stream(
+        device: &Device,
+        is_input: bool,
         audio_buffer: Arc<Mutex<Vec<f32>>>,
     ) -> Option<Stream> {
-        let stream_config =
-            Self::get_config_with_timeout(&device_info.device, device_info.is_input)?;
+        let stream_config = Self::get_config_with_timeout(device, is_input)?;
         let channels = stream_config.channels as usize;
 
         let err_fn = |err| eprintln!("Audio stream error: {}", err);
 
-        let stream = device_info.device.build_input_stream(
+        let stream = device.build_input_stream(
             &stream_config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 let mut buffer = audio_buffer.lock().unwrap();
@@ -177,22 +222,27 @@ impl SourcePipe {
         }
     }
 
-    /// Attempts to select a device.
-    /// Returns Some((device_name, success)) if a switch was attempted, None if index invalid/same.
-    pub fn select_device(&mut self, index: usize) -> Option<(String, bool)> {
-        if index >= self.devices.len() {
-            return None;
-        }
-        if index == self.current_device {
-            let info = &self.devices[index];
-            return Some((info.name.clone(), true));
-        }
+    /// Select a device by name.
+    ///
+    /// Re-enumerates first, so the selection stays correct even when the
+    /// device list changed since startup. Returns Some((name, success)) if a
+    /// switch was attempted, None if the name is not in the list.
+    pub fn select_device_by_name(&mut self, name: &str, is_input: bool) -> Option<(String, bool)> {
+        self.devices = Self::collect_devices();
+        let index = self
+            .devices
+            .iter()
+            .position(|d| d.name == name && d.is_input == is_input)?;
 
         let info = &self.devices[index];
-        let device_type = if info.is_input { "input" } else { "output" };
-        let device_name = info.name.clone();
-        let is_input = info.is_input;
-        println!("[{}] Selecting: {} ({})", index, device_name, device_type);
+        let device_type = if info.is_pipewire() {
+            "pipewire source"
+        } else if info.is_input {
+            "input"
+        } else {
+            "output"
+        };
+        println!("[{}] Selecting: {} ({})", index, info.name, device_type);
 
         // Clear the buffer
         {
@@ -200,20 +250,70 @@ impl SourcePipe {
             buf.iter_mut().for_each(|x| *x = 0.0);
         }
 
-        if let Some(stream) = Self::build_stream(info, Arc::clone(&self.buffer)) {
+        // Drop the old capture before building the new one.
+        self.capture = None;
+
+        if let Some(capture) = Self::build_capture(info, Arc::clone(&self.buffer)) {
             println!("  -> OK");
-            self._stream = Some(stream);
+            self.capture = Some(capture);
             self.current_device = index;
 
             // Save to config
             let mut config = Config::load();
-            config.set_device(&device_name, is_input);
+            config.set_device(&info.name, info.is_input);
 
-            Some((device_name, true))
+            Some((info.name.clone(), true))
         } else {
             println!("  -> FAILED");
-            Some((device_name, false))
+            Some((info.name.clone(), false))
         }
+    }
+
+    /// Capture from a named device for a few seconds and print the peak level.
+    ///
+    /// Used by the `--test-capture` CLI flag to verify a device headlessly.
+    pub fn test_capture(name: &str, is_input: bool, seconds: u64) -> bool {
+        let devices = Self::collect_devices();
+        let info = match devices.iter().find(|d| d.name == name && d.is_input == is_input) {
+            Some(d) => d,
+            None => {
+                eprintln!("Device not found: {}", name);
+                return false;
+            }
+        };
+
+        let buffer = Arc::new(Mutex::new(vec![0.0f32; BUFFER_SIZE]));
+        let capture = match Self::build_capture(info, Arc::clone(&buffer)) {
+            Some(c) => c,
+            None => {
+                eprintln!("Failed to build capture for {}", name);
+                return false;
+            }
+        };
+        // Keep the capture alive for the whole test.
+        let _capture = capture;
+
+        let mut peak = 0.0f32;
+        let mut sum_sq = 0.0f64;
+        let mut count = 0u64;
+        for _ in 0..seconds * 10 {
+            std::thread::sleep(Duration::from_millis(100));
+            let snapshot = buffer.lock().unwrap().clone();
+            peak = peak.max(snapshot.iter().map(|s| s.abs()).fold(0.0f32, f32::max));
+            sum_sq += snapshot.iter().map(|s| (s * s) as f64).sum::<f64>();
+            count += snapshot.len() as u64;
+        }
+
+        let rms = if count > 0 {
+            (sum_sq / count as f64).sqrt()
+        } else {
+            0.0
+        };
+        println!(
+            "[test-capture] {} -> peak {:.4}, rms {:.4} over {}s",
+            name, peak, rms, seconds
+        );
+        peak > 0.0
     }
 
     /// Get current audio samples with auto-gain normalization

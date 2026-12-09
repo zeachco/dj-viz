@@ -17,6 +17,7 @@ pub enum Action {
     SearchMoveDown,
     SearchBackspace,
     SearchConfirm,
+    SearchProbe,
     SearchInput(char),
 
     // Viz picker mode navigation
@@ -118,6 +119,9 @@ pub fn parse_key(key: Key, shift: bool, mode: Mode) -> Option<Action> {
             Key::Down => Some(Action::SearchMoveDown),
             Key::Back => Some(Action::SearchBackspace),
             Key::Return => Some(Action::SearchConfirm),
+            // Shift+P probes the live level of every input endpoint.
+            // Plain P still types into the query.
+            Key::P if shift => Some(Action::SearchProbe),
             _ => key_to_char(key, shift).map(Action::SearchInput),
         };
     }

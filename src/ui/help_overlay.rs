@@ -46,6 +46,7 @@ impl HelpOverlay {
             ("d", "Toggle debug overlay"),
             ("s", "Cycle Rhai scripts"),
             ("/", "Search audio devices"),
+            ("Shift+P", "Probe live levels (in device search)"),
         ];
 
         let visible_lines = shortcuts.len();

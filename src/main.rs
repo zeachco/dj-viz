@@ -24,10 +24,55 @@ fn main() {
         return;
     }
 
+    // --probe: measure the live level of every input endpoint and exit.
+    if args.contains(&"--probe".to_string()) {
+        probe_endpoints_from_cli();
+        return;
+    }
+
+    // --test-capture <name>: capture from one device for a few seconds and
+    // print the peak level, then exit. Verifies a device without the GUI.
+    if let Some(pos) = args.iter().position(|a| a == "--test-capture") {
+        if let Some(name) = args.get(pos + 1) {
+            let ok = SourcePipe::test_capture(name, true, 3);
+            std::process::exit(if ok { 0 } else { 1 });
+        } else {
+            eprintln!("--test-capture needs a device name");
+            std::process::exit(2);
+        }
+    }
+
     // List all devices at startup
     SourcePipe::list_devices();
 
     nannou::app(model).update(update).run();
+}
+
+/// Print every PipeWire source with its live level (silence / noise / LIVE).
+///
+/// Only PipeWire sources are probed. Raw ALSA devices are skipped on
+/// purpose: opening them directly takes them away from PipeWire, which puts
+/// the matching sources into an error state. Every real device is reachable
+/// as a PipeWire source anyway (outputs appear as `.monitor` sources).
+fn probe_endpoints_from_cli() {
+    let names: Vec<String> = audio::pipewire::list_sources()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+
+    println!("\n=== PipeWire Source Levels ({} ms window) ===\n", audio::pipewire::PROBE_WINDOW_MS);
+    if names.is_empty() {
+        println!("  (no PipeWire sources found - is pactl available?)\n");
+        return;
+    }
+    let results = audio::pipewire::probe_all(&names);
+    for (name, result) in names.iter().zip(results) {
+        match result {
+            Some(p) => println!("  {:>16}  {}", p.display(), name),
+            None => println!("  {:>16}  {}", "n/a", name),
+        }
+    }
+    println!();
 }
 
 struct Model {
@@ -301,19 +346,26 @@ fn key_pressed(app: &App, model: &mut Model, key: Key) {
         Some(Action::SearchBackspace) => model.output_capture.backspace(),
         Some(Action::SearchInput(c)) => model.output_capture.append_char(c),
         Some(Action::SearchConfirm) => {
-            if let Some((name, idx)) = model.output_capture.select() {
-                let msg = if let Some((_, success)) = model.source.select_device(idx) {
-                    if success {
-                        format!("[{}] {}", idx, name)
+            if let Some(entry) = model.output_capture.select() {
+                // Select by name, not by index: the device list may have
+                // changed since the search overlay was opened.
+                let msg =
+                    if let Some((_, success)) = model.source.select_device_by_name(&entry.name, entry.is_input) {
+                        if success {
+                            format!("{}", entry.name)
+                        } else {
+                            format!("{} - FAILED", entry.name)
+                        }
                     } else {
-                        format!("[{}] {} - FAILED", idx, name)
-                    }
-                } else {
-                    format!("[{}] {} - INVALID", idx, name)
-                };
+                        format!("{} - INVALID", entry.name)
+                    };
                 model.renderer.show_notification(msg);
             }
             model.output_capture.cancel();
+        }
+        Some(Action::SearchProbe) => {
+            model.output_capture.probe_all();
+            model.renderer.show_notification("Probed PipeWire source levels".to_string());
         }
 
         // Viz picker mode actions

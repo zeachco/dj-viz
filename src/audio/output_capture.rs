@@ -3,6 +3,7 @@
 //! Manages the interactive fuzzy-search overlay for selecting audio input/output
 //! devices at runtime.
 
+use super::pipewire::ProbeResult;
 use crate::ui::text_picker::{PickerItem, TextPickerState};
 
 /// Represents an audio device entry for search/selection
@@ -10,13 +11,26 @@ use crate::ui::text_picker::{PickerItem, TextPickerState};
 pub struct AudioDeviceEntry {
     pub index: usize,
     pub is_input: bool,
+    /// True for PipeWire sources (captured via parec).
+    pub is_pipewire: bool,
     pub name: String,
+    /// Live level measurement, filled in by `probe_all`.
+    pub probe: Option<ProbeResult>,
 }
 
 impl AudioDeviceEntry {
     pub fn display(&self) -> String {
-        let tag = if self.is_input { "in" } else { "out" };
-        format!("{} {} - {}", self.index, tag, self.name)
+        let tag = if self.is_pipewire {
+            "pw in"
+        } else if self.is_input {
+            "in"
+        } else {
+            "out"
+        };
+        match self.probe {
+            Some(p) => format!("{} {} - {} {}", self.index, tag, self.name, p.display()),
+            None => format!("{} {} - {}", self.index, tag, self.name),
+        }
     }
 }
 
@@ -40,19 +54,49 @@ impl OutputCapture {
         }
     }
 
-    /// Collect all audio devices using cpal (inputs first, then outputs)
+    /// Collect all capture endpoints: cpal devices (inputs first, then
+    /// outputs), then PipeWire sources.
     fn collect_devices() -> Vec<AudioDeviceEntry> {
-        let mut devices = Vec::new();
-        let mut idx = 0;
-        super::enumerate_named_devices(|_device, name, is_input| {
-            devices.push(AudioDeviceEntry {
-                index: idx,
-                is_input,
-                name,
-            });
-            idx += 1;
-        });
-        devices
+        super::enumerate_all()
+            .into_iter()
+            .enumerate()
+            .map(|(index, s)| AudioDeviceEntry {
+                index,
+                is_input: s.is_input,
+                is_pipewire: s.is_pipewire(),
+                name: s.name,
+                probe: None,
+            })
+            .collect()
+    }
+
+    /// Measure the live level of every PipeWire source in parallel and store
+    /// the result on each entry. PipeWire sources cover every real device
+    /// (each output shows up as a `.monitor` source), and probing raw ALSA
+    /// devices would take them away from PipeWire, so ALSA entries get no
+    /// measurement.
+    ///
+    /// Blocks the caller for about one probe window (plus process startup).
+    pub fn probe_all(&mut self) {
+        let targets: Vec<(usize, String)> = self
+            .devices
+            .iter()
+            .filter(|d| d.is_pipewire)
+            .map(|d| (d.index, d.name.clone()))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+
+        let names: Vec<String> = targets.iter().map(|(_, name)| name.clone()).collect();
+        let results = super::pipewire::probe_all(&names);
+
+        for ((entry_pos, _), result) in targets.iter().zip(results) {
+            if let Some(entry) = self.devices.get_mut(*entry_pos) {
+                entry.probe = result;
+            }
+        }
+        self.filter();
     }
 
     /// Start search mode: enumerate audio devices and activate UI
@@ -128,12 +172,11 @@ impl OutputCapture {
         self.filtered.get(self.selected_idx)
     }
 
-    /// Select current item and return its device index
-    /// Returns (device_name, device_index)
-    pub fn select(&mut self) -> Option<(String, usize)> {
+    /// Select the current item and leave search mode.
+    pub fn select(&mut self) -> Option<AudioDeviceEntry> {
         let device = self.selected()?.clone();
         self.search_active = false;
-        Some((device.name, device.index))
+        Some(device)
     }
 }
 
