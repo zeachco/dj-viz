@@ -3,7 +3,6 @@
 //! Manages the interactive fuzzy-search overlay for selecting audio input/output
 //! devices at runtime.
 
-use cpal::traits::{DeviceTrait, HostTrait};
 use crate::ui::text_picker::{PickerItem, TextPickerState};
 
 /// Represents an audio device entry for search/selection
@@ -43,38 +42,16 @@ impl OutputCapture {
 
     /// Collect all audio devices using cpal (inputs first, then outputs)
     fn collect_devices() -> Vec<AudioDeviceEntry> {
-        let host = cpal::default_host();
         let mut devices = Vec::new();
         let mut idx = 0;
-
-        // Inputs first
-        if let Ok(input_devices) = host.input_devices() {
-            for device in input_devices {
-                if let Ok(name) = device.name() {
-                    devices.push(AudioDeviceEntry {
-                        index: idx,
-                        is_input: true,
-                        name,
-                    });
-                    idx += 1;
-                }
-            }
-        }
-
-        // Then outputs
-        if let Ok(output_devices) = host.output_devices() {
-            for device in output_devices {
-                if let Ok(name) = device.name() {
-                    devices.push(AudioDeviceEntry {
-                        index: idx,
-                        is_input: false,
-                        name,
-                    });
-                    idx += 1;
-                }
-            }
-        }
-
+        super::enumerate_named_devices(|_device, name, is_input| {
+            devices.push(AudioDeviceEntry {
+                index: idx,
+                is_input,
+                name,
+            });
+            idx += 1;
+        });
         devices
     }
 

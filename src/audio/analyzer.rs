@@ -13,6 +13,10 @@ use crate::utils::DetectionConfig;
 /// Number of frequency bands for visualization
 pub const NUM_BANDS: usize = 8;
 
+/// Energy level at which a viz-change / zoom-direction flip triggers.
+/// Shared with main.rs, which flips the feedback-zoom direction on the same peak.
+pub const VIZ_CHANGE_ENERGY_THRESHOLD: f32 = 0.95;
+
 /// FFT size - needs to be large enough for good low-frequency resolution
 /// At 44.1kHz: 2048 gives ~21.5 Hz bins (good for 20-60 Hz bass range)
 const FFT_SIZE: usize = 2048;
@@ -609,7 +613,6 @@ impl AudioAnalyzer {
 
         // Visualization change triggers when zoom shift happens with high energy
         // Requires cooldown to have expired (prevents rapid re-triggering)
-        const VIZ_CHANGE_ENERGY_THRESHOLD: f32 = 0.95;
         const VIZ_CHANGE_COOLDOWN_FRAMES: u32 = 180; // 3 seconds at 60fps
         let viz_change_triggered = zoom_direction_shift
             && self.smoothed_energy >= VIZ_CHANGE_ENERGY_THRESHOLD

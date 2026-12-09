@@ -87,57 +87,21 @@ impl SourcePipe {
     }
 
     pub fn list_devices() {
-        let host = cpal::default_host();
         println!("\n=== Audio Devices ===");
 
         let mut idx = 0;
-        if let Ok(inputs) = host.input_devices() {
-            for device in inputs {
-                if let Ok(name) = device.name() {
-                    println!("  [{}] {} (input)", idx, name);
-                    idx += 1;
-                }
-            }
-        }
-        if let Ok(outputs) = host.output_devices() {
-            for device in outputs {
-                if let Ok(name) = device.name() {
-                    println!("  [{}] {} (output)", idx, name);
-                    idx += 1;
-                }
-            }
-        }
+        super::enumerate_named_devices(|_device, name, is_input| {
+            println!("  [{}] {} ({})", idx, name, if is_input { "input" } else { "output" });
+            idx += 1;
+        });
         println!("Use 0-9 (Shift for +10) to switch devices\n");
     }
 
     fn collect_devices() -> Vec<DeviceInfo> {
-        let host = cpal::default_host();
         let mut devices = Vec::new();
-
-        if let Ok(input_devices) = host.input_devices() {
-            for device in input_devices {
-                if let Ok(name) = device.name() {
-                    devices.push(DeviceInfo {
-                        device,
-                        name,
-                        is_input: true,
-                    });
-                }
-            }
-        }
-
-        if let Ok(output_devices) = host.output_devices() {
-            for device in output_devices {
-                if let Ok(name) = device.name() {
-                    devices.push(DeviceInfo {
-                        device,
-                        name,
-                        is_input: false,
-                    });
-                }
-            }
-        }
-
+        super::enumerate_named_devices(|device, name, is_input| {
+            devices.push(DeviceInfo { device, name, is_input });
+        });
         devices
     }
 

@@ -3,7 +3,7 @@ mod renderer;
 mod ui;
 mod utils;
 
-use audio::{AudioAnalysis, AudioAnalyzer, OutputCapture, SourcePipe};
+use audio::{AudioAnalysis, AudioAnalyzer, OutputCapture, SourcePipe, VIZ_CHANGE_ENERGY_THRESHOLD};
 use nannou::prelude::*;
 use nannou::winit::event::WindowEvent;
 use renderer::{FeedbackRenderer, Renderer, Resolution, ScriptManager};
@@ -146,6 +146,9 @@ fn model(app: &App) -> Model {
     model
 }
 
+/// Period of the feedback-zoom sine oscillation, in seconds.
+const SINE_ZOOM_PERIOD_SECS: f32 = 30.0;
+
 fn update(app: &App, model: &mut Model, _update: Update) {
     let samples = model.source.stream();
 
@@ -163,7 +166,7 @@ fn update(app: &App, model: &mut Model, _update: Update) {
     model.script_manager.update(&analysis, bounds, &viz_info);
 
     // Detect energy peak and flip zoom direction
-    if analysis.energy >= 0.95 && model.prev_energy < 0.95 {
+    if analysis.energy >= VIZ_CHANGE_ENERGY_THRESHOLD && model.prev_energy < VIZ_CHANGE_ENERGY_THRESHOLD {
         model.phase_offset += std::f32::consts::PI; // Add 180 degrees to reverse direction
     }
     model.prev_energy = analysis.energy;
@@ -171,8 +174,8 @@ fn update(app: &App, model: &mut Model, _update: Update) {
     // Update feedback zoom based on beat intensity (bass + energy peaks)
     {
         let mut feedback = model.feedback.borrow_mut();
-        // Sine wave oscillation over 30 seconds: zooms in and out
-        let phase = app.time * std::f32::consts::TAU / 30.0 + model.phase_offset;
+        // Sine wave oscillation: zooms in and out
+        let phase = app.time * std::f32::consts::TAU / SINE_ZOOM_PERIOD_SECS + model.phase_offset;
         let direction = phase.sin(); // -1 to 1
                                      // Base zoom follows sine wave
         let base_offset = 0.006 * direction;
