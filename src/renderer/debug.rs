@@ -48,6 +48,8 @@ impl DebugViz {
         // Calculate FPS
         let now = Instant::now();
         let delta = now.duration_since(self.last_frame_time).as_secs_f32();
+        // Instant::now() can return the same instant on back-to-back frames;
+        // the guard avoids dividing by zero.
         let current_fps = if delta > 0.0 { 1.0 / delta } else { 0.0 };
         // Smooth FPS with exponential moving average
         self.display_fps = self.display_fps * 0.9 + current_fps * 0.1;

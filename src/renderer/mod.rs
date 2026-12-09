@@ -249,6 +249,8 @@ impl Renderer {
                 .min_by(|(_, a), (_, b)| {
                     let mid_a = (a[0] + a[1]) / 2.0;
                     let mid_b = (b[0] + b[1]) / 2.0;
+                    // Both sides are finite f32 distances, so the comparison
+                    // is never None here.
                     (energy - mid_a)
                         .abs()
                         .partial_cmp(&(energy - mid_b).abs())

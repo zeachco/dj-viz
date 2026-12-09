@@ -38,6 +38,8 @@ struct Model {
     viz_picker: VizPicker,
     help_overlay: HelpOverlay,
     feedback: RefCell<FeedbackRenderer>,
+    // Hold-alive RAII guard: this field exists only to keep the screensaver
+    // inhibitor alive for the whole app lifetime. It is never read by design.
     #[allow(dead_code)]
     screensaver_inhibitor: Option<utils::ScreensaverInhibitor>,
     phase_offset: f32,

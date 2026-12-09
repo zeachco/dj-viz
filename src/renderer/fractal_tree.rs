@@ -226,6 +226,7 @@ impl FractalTree {
             return;
         }
 
+        // Safe by construction: every branch spawns with at least one segment.
         let fork_pos = parent.segments.last().unwrap().position;
         let parent_spawn_radius = parent.spawn_radius;
         let parent_id_val = parent.id;
@@ -363,6 +364,7 @@ impl FractalTree {
                 continue;
             }
 
+            // Safe by construction: every branch spawns with at least one segment.
             let last_pos = branch.segments.last().unwrap().position;
 
             // Check if branch exceeded maximum length

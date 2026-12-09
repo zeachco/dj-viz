@@ -649,6 +649,8 @@ impl AudioAnalyzer {
 
         // Median interval between beats (more robust to outliers than the mean)
         let mut intervals: Vec<f32> = self.beat_times.windows(2).map(|w| w[1] - w[0]).collect();
+        // Intervals come from monotonically increasing frame_time, so NaN is
+        // practically impossible and the unwrap cannot fire.
         intervals.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let median_interval = intervals[intervals.len() / 2];
 
