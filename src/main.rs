@@ -32,14 +32,22 @@ fn main() {
 
     // --test-capture <name>: capture from one device for a few seconds and
     // print the peak level, then exit. Verifies a device without the GUI.
+    // A `.monitor` name is an output monitor, everything else an input.
     if let Some(pos) = args.iter().position(|a| a == "--test-capture") {
         if let Some(name) = args.get(pos + 1) {
-            let ok = SourcePipe::test_capture(name, true, 3);
+            let is_input = !name.ends_with(".monitor");
+            let ok = SourcePipe::test_capture(name, is_input, 3);
             std::process::exit(if ok { 0 } else { 1 });
         } else {
             eprintln!("--test-capture needs a device name");
             std::process::exit(2);
         }
+    }
+
+    // --list-devices: print the device list and exit, no window, no capture.
+    if args.contains(&"--list-devices".to_string()) {
+        SourcePipe::list_devices();
+        return;
     }
 
     // List all devices at startup

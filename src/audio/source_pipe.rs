@@ -3,7 +3,7 @@
 //! Handles audio input from system devices using cpal, managing device enumeration,
 //! stream creation, and a ring buffer for sample storage.
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, Stream, StreamConfig};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -57,24 +57,46 @@ impl SourcePipe {
                     .position(|d| d.is_input && d.name == "pipewire")
             })
             .or_else(|| devices.iter().position(|d| d.is_input && d.name == "pulse"))
-            .or_else(|| {
-                // Fall back to default output device for loopback capture
-                let host = cpal::default_host();
-                let default_output_name = host.default_output_device().and_then(|d| d.name().ok());
-                default_output_name
-                    .and_then(|name| devices.iter().position(|d| !d.is_input && d.name == name))
-            })
             .unwrap_or(0);
 
-        let capture = if !devices.is_empty() {
-            Self::build_capture(&devices[start_index], Arc::clone(&buffer))
-        } else {
+        // Try the configured device first, then sensible fallbacks, until
+        // one capture builds. A device that fails to open (missing plugin,
+        // busy endpoint) must not leave the app silent at startup.
+        let mut candidates = vec![start_index];
+        for fallback in [
+            Self::find_live_monitor(&devices),
+            devices.iter().position(|d| d.is_pipewire() && d.is_input),
+            devices.iter().position(|d| d.is_input && d.name == "pulse"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !candidates.contains(&fallback) {
+                candidates.push(fallback);
+            }
+        }
+
+        let mut capture = None;
+        let mut chosen = start_index;
+        if devices.is_empty() {
             eprintln!("No audio devices found!");
-            None
-        };
+        } else {
+            for i in candidates {
+                match Self::build_capture(&devices[i], Arc::clone(&buffer)) {
+                    Some(c) => {
+                        capture = Some(c);
+                        chosen = i;
+                        break;
+                    }
+                    None => {
+                        eprintln!("  Capture failed for {}, trying next candidate", devices[i].name)
+                    }
+                }
+            }
+        }
 
         if capture.is_some() {
-            let info = &devices[start_index];
+            let info = &devices[chosen];
             let device_type = if info.is_pipewire() {
                 "pipewire source"
             } else if info.is_input {
@@ -84,14 +106,14 @@ impl SourcePipe {
             };
             println!(
                 "[{}] Selected: {} ({})",
-                start_index, info.name, device_type
+                chosen, info.name, device_type
             );
         }
 
         Self {
             buffer,
             devices,
-            current_device: start_index,
+            current_device: chosen,
             capture,
             smoothed_peak: 0.1, // Start with a reasonable default
             target_level: 0.5,  // Target peak level for normalization
@@ -184,6 +206,16 @@ impl SourcePipe {
                 pipewire::PwCapture::start(name, audio_buffer).map(Capture::PipeWire)
             }
             SourceKind::Cpal(device) => {
+                // ALSA output devices have no capture stream; opening one
+                // as an input fails or hangs. enumerate_all() already keeps
+                // them out of the list, this is the second gate.
+                if !device_info.is_input {
+                    eprintln!(
+                        "  Refusing to capture output device {} through cpal",
+                        device_info.name
+                    );
+                    return None;
+                }
                 Self::build_cpal_stream(device, device_info.is_input, audio_buffer)
                     .map(Capture::Cpal)
             }

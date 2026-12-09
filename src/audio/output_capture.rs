@@ -62,8 +62,9 @@ impl OutputCapture {
         self.search_active
     }
 
-    /// Collect all capture endpoints: cpal devices (inputs first, then
-    /// outputs), then PipeWire sources.
+    /// Collect all capture endpoints (see `enumerate_all`): cpal inputs,
+    /// then PipeWire sources (monitors in the outputs column, the rest in
+    /// the inputs column).
     fn collect_devices() -> Vec<AudioDeviceEntry> {
         super::enumerate_all()
             .into_iter()
