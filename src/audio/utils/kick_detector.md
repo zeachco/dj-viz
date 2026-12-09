@@ -22,7 +22,7 @@ A kick is detected when **2+ bands** show simultaneous onsets.
 
 ## Algorithm
 
-1. **Envelope following** - Track smoothed energy per band with fast attack, slower release
+1. **Envelope following** - Track smoothed energy per band with fast attack, slower release. Attack and release are time constants in seconds, so the response is the same at any frame rate.
 2. **Spectral flux** - Measure positive frame-to-frame energy change (onsets only)
 3. **Adaptive threshold** - Moving average per band prevents constant triggering on loud songs
 4. **Coincidence detection** - Require multiple bands to agree before triggering
@@ -36,11 +36,8 @@ use crate::audio::utils::KickDetector;
 // Create detector
 let mut kick_detector = KickDetector::new(44100.0, 2048);
 
-// Option 1: Process full spectrum
-let kick = kick_detector.process(&spectrum, 1.0 / 60.0);
-
-// Option 2: Process pre-computed bands (faster)
-let kick = kick_detector.process_bands(sub_bass, low_mid, attack, dt);
+// Process one spectrum frame with the real time since the last frame
+let kick = kick_detector.process(&spectrum, dt);
 
 // Query state
 kick_detector.kick_detected();   // bool
@@ -54,12 +51,16 @@ kick_detector.band_flux();       // [f32; 3]
 
 ```rust
 KickDetectorConfig {
-    min_kick_interval: 0.12,  // Max ~500 BPM
-    min_coincident_bands: 2,  // Require 2 of 3 bands
-    envelope_attack: 0.8,     // Fast attack
-    envelope_release: 0.15,   // Moderate release
+    min_kick_interval: 0.12, // Max ~500 BPM, seconds
+    min_coincident_bands: 2, // Require 2 of 3 bands
+    attack_tau: 0.0104,      // Attack time constant, seconds
+    release_tau: 0.103,      // Release time constant, seconds
 }
 ```
+
+`attack_tau` and `release_tau` are the time constants of the old per-frame
+coefficients 0.8 and 0.15 at 60 fps. The envelope now uses
+`1 - exp(-dt / tau)`, so the tuning does not change with the frame rate.
 
 ## Exposed to Rhai Scripts
 

@@ -20,10 +20,12 @@ pub struct KickDetectorConfig {
     pub min_kick_interval: f32,
     /// How many bands must have coincident onsets to trigger (1-3)
     pub min_coincident_bands: u8,
-    /// Attack time for envelope follower (0-1, higher = faster response)
-    pub envelope_attack: f32,
-    /// Release time for envelope follower (0-1, higher = faster decay)
-    pub envelope_release: f32,
+    /// Attack time constant for the envelope follower, in seconds. The time
+    /// to reach ~63% of an upward step. Independent of the frame rate.
+    pub attack_tau: f32,
+    /// Release time constant for the envelope follower, in seconds. The time
+    /// to decay to ~37% after a downward step. Independent of the frame rate.
+    pub release_tau: f32,
 }
 
 impl Default for KickDetectorConfig {
@@ -31,8 +33,10 @@ impl Default for KickDetectorConfig {
         Self {
             min_kick_interval: 0.12, // ~500 BPM max, allows fast double kicks
             min_coincident_bands: 2, // Require 2 of 3 bands to agree
-            envelope_attack: 0.8,    // Fast attack for transients
-            envelope_release: 0.15,  // Moderate release
+            // Time constants of the old per-frame coefficients 0.8 / 0.15 at
+            // 60 fps, so the tuning behaves the same at any frame rate.
+            attack_tau: 0.0104, // Fast attack for transients
+            release_tau: 0.103, // Moderate release
         }
     }
 }
@@ -180,13 +184,15 @@ impl KickDetector {
                 / bin_count;
             let energy = energy.sqrt();
 
-            // Update envelope with asymmetric smoothing
+            // Update envelope with asymmetric smoothing. Time-constant form
+            // (1 - exp(-dt/tau)) so the response does not depend on the
+            // frame rate.
             if energy > band_state.envelope {
-                band_state.envelope = band_state.envelope * (1.0 - self.config.envelope_attack)
-                    + energy * self.config.envelope_attack;
+                let alpha = 1.0 - (-dt / self.config.attack_tau).exp();
+                band_state.envelope += (energy - band_state.envelope) * alpha;
             } else {
-                band_state.envelope = band_state.envelope * (1.0 - self.config.envelope_release)
-                    + energy * self.config.envelope_release;
+                let alpha = 1.0 - (-dt / self.config.release_tau).exp();
+                band_state.envelope += (energy - band_state.envelope) * alpha;
             }
 
             // Calculate spectral flux (only positive changes = onsets)
@@ -194,15 +200,20 @@ impl KickDetector {
             band_state.flux = flux;
             band_state.prev_energy = energy;
 
-            // Update moving average with fast initial adaptation
-            // If moving_avg is near zero, adapt quickly to current level
-            let avg_decay = if band_state.moving_avg < 0.01 {
-                0.8 // Fast initial adaptation
+            // Update moving average with fast initial adaptation. Time-constant
+            // form so the adaptation speed does not depend on the frame rate.
+            // If moving_avg is near zero, adapt quickly to the current level.
+            // taus are the time constants of the old per-frame decays 0.8 /
+            // 0.98 at 60 fps: tau = dt / ln(1 / decay).
+            const AVG_TAU_FAST: f32 = 0.075; // old decay 0.8 per frame
+            const AVG_TAU_NORMAL: f32 = 0.83; // old decay 0.98 per frame (~0.8 s)
+            let avg_tau = if band_state.moving_avg < 0.01 {
+                AVG_TAU_FAST
             } else {
-                0.98 // Normal slower adaptation (~0.8 sec to adapt)
+                AVG_TAU_NORMAL
             };
-            band_state.moving_avg =
-                band_state.moving_avg * avg_decay + band_state.envelope * (1.0 - avg_decay);
+            let avg_alpha = 1.0 - (-dt / avg_tau).exp();
+            band_state.moving_avg += (band_state.envelope - band_state.moving_avg) * avg_alpha;
 
             // Threshold based on envelope, not moving_avg (more responsive)
             // Use flux relative to current envelope level

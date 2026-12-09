@@ -176,9 +176,9 @@ pub struct AudioAnalyzer {
     locked_bpm: f32,           // Locked BPM (only updates with high confidence)
     bpm_confidence: u32,       // Number of consistent readings
     frame_time: f32,           // Accumulated time for timestamping
-    prev_bass_energy: f32,     // Previous frame's bass energy for onset detection
-    bass_energy_avg: f32,      // Running average of bass energy for threshold
-    low_bass_secs: f32,        // Real seconds of low bass (for break detection)
+    prev_beat_signal: f32,     // Previous tick's onset signal, for onset detection
+    beat_signal_avg: f32,      // Running average of the onset signal, for threshold
+    last_onset_time: f32,      // frame_time of the last onset (for break freezing)
 
     // Dominant band detection
     dominant_band: usize,           // Current dominant band index
@@ -264,9 +264,9 @@ impl AudioAnalyzer {
             locked_bpm: 0.0,
             bpm_confidence: 0,
             frame_time: 0.0,
-            prev_bass_energy: 0.0,
-            bass_energy_avg: 0.0,
-            low_bass_secs: 0.0,
+            prev_beat_signal: 0.0,
+            beat_signal_avg: 0.0,
+            last_onset_time: 0.0,
             dominant_band: 0,
             last_dominant_update_time: 0.0,
             last_mark: 600, // Start at max (10 seconds at 60fps)
@@ -347,7 +347,13 @@ impl AudioAnalyzer {
                 const MAX_DRIFT: f32 = 0.985;
 
                 // Update minimum - track lowest output, slowly drift up towards current
-                if rough_normalized < self.band_mins[i] || self.band_mins[i] == 0.0 {
+                // NOTE: no `min == 0.0` re-init branch here. It used to snap `min`
+                // up to a single-frame transient after silence, which collapsed
+                // the range and normalized the transient (e.g. a kick) to zero.
+                // That dropped 2 of 3 kicks at 24 fps and broke BPM lock below 30 fps.
+                // `band_mins` starts at 0.0 and silence keeps it at 0.0, so no
+                // explicit initialization is needed.
+                if rough_normalized < self.band_mins[i] {
                     self.band_mins[i] = rough_normalized;
                 } else {
                     // Drift upwards towards current value
@@ -452,11 +458,13 @@ impl AudioAnalyzer {
         // Transition detection
         let transition_detected = self.detect_transition(energy_raw, &bands_raw);
 
-        // BPM detection using bass onset detection
-        // Use sub-bass + bass bands for beat detection (where kick drums live)
-        let bass_energy = (bands_raw[0] + bands_raw[1]) / 2.0;
-        self.update_bpm(bass_energy, dt);
-        self.prev_bass_energy = bass_energy;
+        // BPM detection from kick onsets. The onset signal follows whichever
+        // band shows the kick most clearly: sub-bass + bass for sub-heavy
+        // kicks, brilliance (6-12 kHz) for kicks with a bright beater click.
+        // The per-frame max follows either kind without knowing the track.
+        let beat_signal = ((bands_raw[0] + bands_raw[1]) / 2.0).max(bands_raw[6]);
+        self.update_bpm(beat_signal, dt);
+        self.prev_beat_signal = beat_signal;
 
         // Update dominant band (max once per second)
         const DOMINANT_UPDATE_INTERVAL: f32 = 1.0; // 1 second
@@ -585,49 +593,42 @@ impl AudioAnalyzer {
         }
     }
 
-    /// BPM detection from bass onsets: break freezing, onset counting,
+    /// BPM detection from kick onsets: break freezing, onset counting,
     /// median-interval BPM, confidence smoothing, and lock.
     ///
-    /// Called once per analysis tick with the current bass energy (sub-bass +
-    /// bass average) and the real time since the previous tick.
-    fn update_bpm(&mut self, bass_energy: f32, dt: f32) {
-        // Update running average of bass energy (very slow adaptation for
-        // stability). Time-constant form of the old 0.995-per-frame decay at
-        // 60 fps (~3.2 s), so the rate does not depend on the frame rate.
-        const BASS_AVG_TAU: f32 = 3.2;
-        let avg_alpha = 1.0 - (-dt / BASS_AVG_TAU).exp();
-        self.bass_energy_avg =
-            self.bass_energy_avg * (1.0 - avg_alpha) + bass_energy * avg_alpha;
+    /// Called once per analysis tick with the current onset signal (see the
+    /// call site in `analyze` for how it is built) and the real time since
+    /// the previous tick.
+    fn update_bpm(&mut self, beat_signal: f32, dt: f32) {
+        // Update running average of the onset signal (very slow adaptation
+        // for stability). Time-constant form of the old 0.995-per-frame
+        // decay at 60 fps (~3.2 s), so the rate does not depend on the frame
+        // rate.
+        const SIGNAL_AVG_TAU: f32 = 3.2;
+        let avg_alpha = 1.0 - (-dt / SIGNAL_AVG_TAU).exp();
+        self.beat_signal_avg =
+            self.beat_signal_avg * (1.0 - avg_alpha) + beat_signal * avg_alpha;
 
-        // Track low bass periods (breaks in techno), in real seconds.
-        const LOW_BASS_THRESHOLD: f32 = 0.15; // Bass below this = likely in a break
-        const BREAK_SECS: f32 = 0.5; // 0.5 s of low bass = break (was 30 frames at 60 fps)
-        if bass_energy < LOW_BASS_THRESHOLD {
-            self.low_bass_secs += dt;
-        } else {
-            // Faster recovery (was -2 frames per normal frame)
-            self.low_bass_secs = (self.low_bass_secs - 2.0 * dt).max(0.0);
-        }
+        // Beat onset: signal rising sharply above the recent average
+        const BEAT_THRESHOLD_RATIO: f32 = 1.5; // Current must be 50% above average
+        const MIN_SIGNAL_FOR_BEAT: f32 = 0.2; // Minimum absolute signal level
+        let is_onset = beat_signal > self.prev_beat_signal
+            && beat_signal > self.beat_signal_avg * BEAT_THRESHOLD_RATIO
+            && beat_signal > MIN_SIGNAL_FOR_BEAT;
 
-        // During breaks: freeze BPM updates and use the locked value (or the
-        // smoothed one if there is no lock yet). This prevents BPM drift when
-        // kicks drop out.
-        if self.low_bass_secs > BREAK_SECS {
-            if self.locked_bpm > 0.0 {
+        if !is_onset {
+            // Break freezing: no onset for a while means the kicks dropped
+            // out. Hold the locked BPM instead of letting it drift on noise.
+            // The gap must be measured in onsets, not in signal level: the
+            // onset signal always falls between kicks, so a level threshold
+            // would freeze BPM during normal steady playback.
+            const BREAK_SECS: f32 = 0.5;
+            if self.frame_time - self.last_onset_time > BREAK_SECS && self.locked_bpm > 0.0 {
                 self.smoothed_bpm = self.locked_bpm;
             }
             return;
         }
-
-        // Beat onset: bass energy rising sharply above the recent average
-        const BEAT_THRESHOLD_RATIO: f32 = 1.5; // Current must be 50% above average
-        const MIN_BASS_FOR_BEAT: f32 = 0.2; // Minimum absolute bass level
-        let is_onset = bass_energy > self.prev_bass_energy
-            && bass_energy > self.bass_energy_avg * BEAT_THRESHOLD_RATIO
-            && bass_energy > MIN_BASS_FOR_BEAT;
-        if !is_onset {
-            return;
-        }
+        self.last_onset_time = self.frame_time;
 
         let time_since_last_beat = self.frame_time - self.last_beat_time;
         const MIN_BEAT_INTERVAL: f32 = 0.3; // Min 0.3s allows up to 200 BPM
@@ -943,13 +944,36 @@ mod bpm_probe_tests {
         sig
     }
 
-    /// Drive the analyzer at `fps` frames per second, each frame consuming the
-    /// last FFT_SIZE samples ending at t = frame / fps. Returns detected BPM.
-    fn run(fps: f32, bpm: f32, glitch: bool, secs: f32) -> f32 {
-        let sig = synth(secs, bpm, glitch);
+    /// Synthesize a bright kick: the 55 Hz thump of `synth` plus a 9 kHz click
+    /// with a fast attack and ~40 ms decay. The click lives in the BRIL band
+    /// (6-12 kHz), which is where a beater click shows up on real kicks.
+    fn synth_bright(total_secs: f32, bpm: f32) -> Vec<f32> {
+        let mut sig = synth(total_secs, bpm, false);
+        let n = sig.len();
+        let beat_period = 60.0 / bpm;
+        let mut t = 0.0f32;
+        while t < total_secs {
+            // Click: 9 kHz sine, 2 ms attack, ~40 ms exponential decay
+            let start = (t * SR) as usize;
+            let len = (((t + 0.05) * SR) as usize).min(n) - start;
+            for (i, s) in sig[start..start + len].iter_mut().enumerate() {
+                let ti = i as f32 / SR;
+                let env = (-ti * 100.0).exp();
+                let attack = (ti * 500.0).min(1.0);
+                *s += (2.0 * std::f32::consts::PI * 9000.0 * ti).sin() * env * attack * 0.8;
+            }
+            t += beat_period;
+        }
+        sig
+    }
+
+    /// Drive the analyzer at `fps` frames per second over `sig`, each frame
+    /// consuming the last FFT_SIZE samples ending at t = frame / fps.
+    /// Returns the detected BPM at the end.
+    fn run_signal(fps: f32, sig: &[f32]) -> f32 {
         let mut analyzer = AudioAnalyzer::with_config(SR, DetectionConfig::default());
         let mut out_bpm = 0.0;
-        let frames = (secs * fps) as usize;
+        let frames = (sig.len() as f32 / SR * fps) as usize;
         let frame_dt = 1.0 / fps;
         for f in 0..frames {
             let end = ((f + 1) as f32 / fps * SR) as usize;
@@ -961,13 +985,56 @@ mod bpm_probe_tests {
         out_bpm
     }
 
+    /// Drive the analyzer over a synthesized kick track. Returns detected BPM.
+    fn run(fps: f32, bpm: f32, glitch: bool, secs: f32) -> f32 {
+        let sig = synth(secs, bpm, glitch);
+        run_signal(fps, &sig)
+    }
+
+    #[test]
+    fn clean_kick_locks_bpm_at_60fps() {
+        // 60 fps is the analysis rate the app targets; the old level-based
+        // break freeze misfired here and starved the beat counter.
+        for bpm in [92.0f32, 127.0] {
+            let detected = run(60.0, bpm, false, 30.0);
+            assert!(
+                (detected - bpm).abs() < 2.0,
+                "true={bpm} detected={detected} (60 fps clean)"
+            );
+        }
+    }
+
+    #[test]
+    fn bright_click_kick_locks_bpm() {
+        // A kick whose beater click is the strongest onset cue: the BRIL part
+        // of the onset signal must carry the beat.
+        for fps in [60.0f32, 144.0] {
+            for bpm in [92.0f32, 127.0] {
+                let sig = synth_bright(30.0, bpm);
+                let detected = run_signal(fps, &sig);
+                assert!(
+                    (detected - bpm).abs() < 2.0,
+                    "true={bpm} detected={detected} ({fps} fps bright click)"
+                );
+            }
+        }
+    }
+
     #[test]
     fn probe_bpm_at_various_frame_rates() {
         for bpm in [92.0f32, 127.0] {
-            for fps in [60.0f32, 95.0, 120.0, 144.0, 180.0, 240.0] {
+            // 24-30 fps covers heavy lag; 60 is the analysis target; above
+            // that covers high refresh rates up to 240 Hz.
+            for fps in [24.0f32, 30.0, 60.0, 95.0, 120.0, 144.0, 180.0, 240.0] {
                 let clean = run(fps, bpm, false, 30.0);
                 let glitchy = run(fps, bpm, true, 30.0);
                 println!("PROBE true={bpm:.0} fps={fps:>5} clean_bpm={clean:.1} glitch_bpm={glitchy:.1}");
+                // Clean signals must lock. Low fps allows more error: onset
+                // times quantize to the frame grid (up to ~3% at 24 fps).
+                assert!(
+                    (clean - bpm).abs() < 4.0,
+                    "true={bpm} clean detected={clean} at {fps} fps"
+                );
             }
         }
     }
