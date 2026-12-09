@@ -191,7 +191,6 @@ pub struct AudioAnalyzer {
 
     // Frame skipping for performance
     frame_count: u32,
-    last_analysis: AudioAnalysis,
 
     // Punch detection state
     energy_floor: f32,
@@ -274,7 +273,6 @@ impl AudioAnalyzer {
             reference_bands: [0.0; NUM_BANDS],
             viz_change_cooldown: 0,
             frame_count: 0,
-            last_analysis: AudioAnalysis::default(),
             // Punch detection
             energy_floor: 0.0,
             punch_cooldown: 0,
@@ -549,7 +547,7 @@ impl AudioAnalyzer {
             }
         }
 
-        self.last_analysis = AudioAnalysis {
+        AudioAnalysis {
             bands: self.smoothed_bands,
             spectrum: self.spectrum.clone(),
             spectrum_diff: self.spectrum_diff.clone(),
@@ -579,9 +577,7 @@ impl AudioAnalyzer {
             kick_time_since,
             kick_envelopes,
             kick_flux,
-        };
-
-        self.last_analysis.clone()
+        }
     }
 
     /// BPM detection from bass onsets: break freezing, onset counting,
