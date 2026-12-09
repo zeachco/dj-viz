@@ -325,11 +325,3 @@ impl Visualization for LavaBlobs {
     }
 }
 
-// Store bounds for physics on next frame
-impl LavaBlobs {
-    #[allow(dead_code)]
-    fn update_bounds(&mut self, w: f32, h: f32) {
-        self.bounds_w = w;
-        self.bounds_h = h;
-    }
-}

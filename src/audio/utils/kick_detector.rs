@@ -18,8 +18,6 @@
 pub struct KickDetectorConfig {
     /// Minimum interval between kick detections in seconds (prevents double-triggers)
     pub min_kick_interval: f32,
-    /// Threshold multiplier for onset detection (higher = less sensitive)
-    pub onset_threshold: f32,
     /// How many bands must have coincident onsets to trigger (1-3)
     pub min_coincident_bands: u8,
     /// Attack time for envelope follower (0-1, higher = faster response)
@@ -32,7 +30,6 @@ impl Default for KickDetectorConfig {
     fn default() -> Self {
         Self {
             min_kick_interval: 0.12, // ~500 BPM max, allows fast double kicks
-            onset_threshold: 1.4,    // 40% above moving average
             min_coincident_bands: 2, // Require 2 of 3 bands to agree
             envelope_attack: 0.8,    // Fast attack for transients
             envelope_release: 0.15,  // Moderate release
@@ -105,12 +102,6 @@ pub struct KickDetector {
     bands: [BandState; 3],
     /// Time since last kick detection (in seconds)
     time_since_kick: f32,
-    /// Sample rate for bin calculations
-    #[allow(dead_code)]
-    sample_rate: f32,
-    /// FFT size for bin calculations
-    #[allow(dead_code)]
-    fft_size: usize,
     /// Pre-computed bin ranges for each band
     bin_ranges: [(usize, usize); 3],
     /// Kick confidence (0-1, higher = more certain)
@@ -144,8 +135,6 @@ impl KickDetector {
                 BandState::default(),
             ],
             time_since_kick: 1.0, // Start allowing kicks immediately
-            sample_rate,
-            fft_size,
             bin_ranges,
             confidence: 0.0,
             kick_detected: false,
@@ -243,69 +232,6 @@ impl KickDetector {
         self.kick_detected
     }
 
-    /// Process using pre-computed band energies (faster if bands already computed)
-    ///
-    /// # Arguments
-    /// * `sub_bass` - Energy in 20-80 Hz range (0-1)
-    /// * `low_mid` - Energy in 80-200 Hz range (0-1)
-    /// * `attack` - Energy in 2-5 kHz range (0-1)
-    /// * `dt` - Delta time since last frame in seconds
-    ///
-    /// # Returns
-    /// `true` if a kick was detected this frame
-    #[allow(dead_code)]
-    pub fn process_bands(&mut self, sub_bass: f32, low_mid: f32, attack: f32, dt: f32) -> bool {
-        self.time_since_kick += dt;
-        self.kick_detected = false;
-
-        let energies = [sub_bass, low_mid, attack];
-        let mut onset_count = 0;
-        let mut weighted_onset_sum = 0.0;
-
-        for (i, &energy) in energies.iter().enumerate() {
-            let band_state = &mut self.bands[i];
-
-            // Update envelope
-            if energy > band_state.envelope {
-                band_state.envelope = band_state.envelope * (1.0 - self.config.envelope_attack)
-                    + energy * self.config.envelope_attack;
-            } else {
-                band_state.envelope = band_state.envelope * (1.0 - self.config.envelope_release)
-                    + energy * self.config.envelope_release;
-            }
-
-            // Spectral flux
-            let flux = (energy - band_state.prev_energy).max(0.0);
-            band_state.flux = flux;
-            band_state.prev_energy = energy;
-
-            // Moving average
-            const AVG_DECAY: f32 = 0.995;
-            band_state.moving_avg =
-                band_state.moving_avg * AVG_DECAY + band_state.envelope * (1.0 - AVG_DECAY);
-
-            let threshold = (band_state.moving_avg * self.config.onset_threshold).max(0.05);
-            band_state.onset = flux > threshold && energy > band_state.moving_avg;
-
-            if band_state.onset {
-                onset_count += 1;
-                weighted_onset_sum += KICK_BANDS[i].weight;
-            }
-        }
-
-        let max_weight: f32 = KICK_BANDS.iter().map(|b| b.weight).sum();
-        self.confidence = weighted_onset_sum / max_weight;
-
-        if onset_count >= self.config.min_coincident_bands as usize
-            && self.time_since_kick >= self.config.min_kick_interval
-        {
-            self.kick_detected = true;
-            self.time_since_kick = 0.0;
-        }
-
-        self.kick_detected
-    }
-
     /// Returns whether a kick was detected in the last `process` call
     #[allow(dead_code)]
     pub fn kick_detected(&self) -> bool {
@@ -391,19 +317,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_process_bands() {
-        let mut detector = KickDetector::new(44100.0, 2048);
-
-        // Warm up
-        for _ in 0..60 {
-            detector.process_bands(0.1, 0.1, 0.05, 1.0 / 60.0);
-        }
-
-        // Simulate kick via band energies
-        let kick = detector.process_bands(0.9, 0.7, 0.4, 1.0 / 60.0);
-
-        // The detector should respond to the sudden increase
-        assert!(detector.confidence() > 0.0 || kick);
-    }
 }

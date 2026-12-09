@@ -55,7 +55,6 @@ kick_detector.band_flux();       // [f32; 3]
 ```rust
 KickDetectorConfig {
     min_kick_interval: 0.12,  // Max ~500 BPM
-    onset_threshold: 1.4,     // 40% above moving average
     min_coincident_bands: 2,  // Require 2 of 3 bands
     envelope_attack: 0.8,     // Fast attack
     envelope_release: 0.15,   // Moderate release

@@ -17,9 +17,6 @@ const CONFIG_TEMPLATE: &str = r#"# dj-viz configuration file
 # last_device = "Device Name"
 # last_device_is_input = false
 
-# Last selected PipeWire stream target (auto-saved)
-# pw_link_target = "Spotify:output_FL"
-
 # =============================================================================
 # Detection Thresholds
 # =============================================================================
@@ -176,7 +173,6 @@ pub struct Config {
     pub last_device: Option<String>,
     pub last_device_is_input: Option<bool>,
     pub device_timeout_secs: Option<u64>,
-    pub pw_link_target: Option<String>,
 
     // Detection thresholds (flattened for simpler TOML)
     pub punch_floor_threshold: Option<f32>,
