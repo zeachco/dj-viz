@@ -179,49 +179,9 @@ impl SpectroRoad {
             (alpha * 255.0) as u8,
         )
     }
-}
 
-impl Visualization for SpectroRoad {
-    fn update(&mut self, analysis: &AudioAnalysis) {
-        // Slower scrolling: only shift every 3 frames
-        self.shift_counter = self.shift_counter.wrapping_add(1);
-        if self.shift_counter % 3 == 0 {
-            self.history.remove(0);
-            // Use analyzer's already-smoothed bands (0-1 range)
-            self.history.push(analysis.bands);
-        }
-
-        // Track intensity with less smoothing for more reactive scaling
-        self.intensity = self.intensity * 0.7 + analysis.energy * 0.3;
-
-        // Track bass for border effect
-        self.bass = self.bass * 0.7 + analysis.bass * 0.3;
-
-        // Increment frame counter
-        self.frame_count = self.frame_count.wrapping_add(1);
-
-        // Beat-reactive shake: trigger on bass hits
-        if analysis.bass > 0.4 {
-            let mut rng = rand::rng();
-            let shake_intensity = analysis.bass * 15.0;
-            self.shake_x += rng.random_range(-1.0..1.0) * shake_intensity;
-            self.shake_y += rng.random_range(-1.0..1.0) * shake_intensity;
-            self.rotation += rng.random_range(-1.0..1.0) * analysis.bass * 0.008;
-        }
-
-        // Decay shake and rotation
-        self.shake_x *= 0.85;
-        self.shake_y *= 0.85;
-        self.rotation *= 0.95;
-    }
-
-    fn draw(&self, draw: &Draw, bounds: Rect) {
-        // Apply beat-reactive transform (shake + rotation + slight zoom to hide edges)
-        let draw = draw
-            .x_y(self.shake_x, self.shake_y)
-            .rotate(self.rotation)
-            .scale(1.02);
-
+    /// Paint the spectrogram/heatmap rows along the four screen edges.
+    fn paint_heatmap(&self, draw: &Draw, bounds: Rect) {
         let w = bounds.w();
         let h = bounds.h();
 
@@ -400,5 +360,50 @@ impl Visualization for SpectroRoad {
                 }
             }
         }
+    }
+}
+
+impl Visualization for SpectroRoad {
+    fn update(&mut self, analysis: &AudioAnalysis) {
+        // Slower scrolling: only shift every 3 frames
+        self.shift_counter = self.shift_counter.wrapping_add(1);
+        if self.shift_counter % 3 == 0 {
+            self.history.remove(0);
+            // Use analyzer's already-smoothed bands (0-1 range)
+            self.history.push(analysis.bands);
+        }
+
+        // Track intensity with less smoothing for more reactive scaling
+        self.intensity = self.intensity * 0.7 + analysis.energy * 0.3;
+
+        // Track bass for border effect
+        self.bass = self.bass * 0.7 + analysis.bass * 0.3;
+
+        // Increment frame counter
+        self.frame_count = self.frame_count.wrapping_add(1);
+
+        // Beat-reactive shake: trigger on bass hits
+        if analysis.bass > 0.4 {
+            let mut rng = rand::rng();
+            let shake_intensity = analysis.bass * 15.0;
+            self.shake_x += rng.random_range(-1.0..1.0) * shake_intensity;
+            self.shake_y += rng.random_range(-1.0..1.0) * shake_intensity;
+            self.rotation += rng.random_range(-1.0..1.0) * analysis.bass * 0.008;
+        }
+
+        // Decay shake and rotation
+        self.shake_x *= 0.85;
+        self.shake_y *= 0.85;
+        self.rotation *= 0.95;
+    }
+
+    fn draw(&self, draw: &Draw, bounds: Rect) {
+        // Apply beat-reactive transform (shake + rotation + slight zoom to hide edges)
+        let draw = draw
+            .x_y(self.shake_x, self.shake_y)
+            .rotate(self.rotation)
+            .scale(1.02);
+
+        self.paint_heatmap(&draw, bounds);
     }
 }
