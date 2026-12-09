@@ -297,12 +297,17 @@ impl AudioAnalyzer {
 
     /// Analyze audio samples. Call once per frame.
     /// Returns cached result if called multiple times per frame.
-    pub fn analyze(&mut self, samples: &[f32]) -> AudioAnalysis {
+    /// `dt` is the real time since the previous call, in seconds.
+    pub fn analyze(&mut self, samples: &[f32], dt: f32) -> AudioAnalysis {
         self.frame_count = self.frame_count.wrapping_add(1);
 
-        // Update frame time (assuming ~60fps = 0.0167s per frame)
-        const FRAME_DELTA: f32 = 1.0 / 60.0;
-        self.frame_time += FRAME_DELTA;
+        // Advance the clock with real time. The update loop runs at the
+        // display refresh rate (nannou LoopMode::RefreshSync), which is not
+        // 60 fps: on a 120/240 Hz monitor it is much higher. Assuming a fixed
+        // 1/60 s per frame makes every time-based reading (BPM above all)
+        // scale by 60/actual_fps.
+        let dt = dt.clamp(0.0, 0.25); // Guard against stalls and clock jumps
+        self.frame_time += dt;
 
         // Take FFT_SIZE samples from the input (or pad with zeros)
         let sample_count = samples.len().min(FFT_SIZE);
@@ -523,7 +528,7 @@ impl AudioAnalyzer {
             self.detect_instrument_changes(&bands_copy);
 
         // Multi-band kick detection using full spectrum
-        let kick_detected = self.kick_detector.process(&self.spectrum, FRAME_DELTA);
+        let kick_detected = self.kick_detector.process(&self.spectrum, dt);
         let kick_confidence = self.kick_detector.confidence();
         let kick_time_since = self.kick_detector.time_since_kick();
         let kick_envelopes = self.kick_detector.band_envelopes();
@@ -888,5 +893,75 @@ impl AudioAnalyzer {
         self.prev_spectral_complexity = self.spectral_complexity;
 
         (instrument_added, instrument_removed, spectral_centroid)
+    }
+}
+
+#[cfg(test)]
+mod bpm_probe_tests {
+    use super::*;
+
+    const SR: f32 = 44100.0;
+
+    /// Synthesize techno-like audio: 4-on-the-floor kick + optional glitch noise.
+    /// Returns a long signal; caller picks windows.
+    fn synth(total_secs: f32, bpm: f32, glitch: bool) -> Vec<f32> {
+        let n = (total_secs * SR) as usize;
+        let mut sig = vec![0.0f32; n];
+        let beat_period = 60.0 / bpm;
+        let mut t = 0.0f32;
+        let mut rng = 12345u64;
+        while t < total_secs {
+            // Kick: 55 Hz sine, fast attack, ~150 ms exponential decay
+            let start = (t * SR) as usize;
+            let len = (((t + 0.2) * SR) as usize).min(n) - start;
+            for (i, s) in sig[start..start + len].iter_mut().enumerate() {
+                let ti = i as f32 / SR;
+                let env = (-ti * 25.0).exp();
+                let attack = (ti * 2000.0).min(1.0);
+                *s += (2.0 * std::f32::consts::PI * 55.0 * ti).sin() * env * attack * 0.9;
+            }
+            // Glitch: short HF noise bursts at random offsets within the beat
+            if glitch {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let r = ((rng >> 33) as f32) / ((1u64 << 31) as f32);
+                let off = t + beat_period * (0.3 + 0.4 * r);
+                let gs = ((off * SR) as usize).min(n.saturating_sub(1));
+                let glen = ((0.03 * SR) as usize).min(n - gs);
+                for i in 0..glen {
+                    rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let noise = ((rng >> 33) as f32 / (1u32 << 31) as f32) - 1.0;
+                    sig[gs + i] += noise * 0.25;
+                }
+            }
+            t += beat_period;
+        }
+        sig
+    }
+
+    /// Drive the analyzer at `fps` frames per second, each frame consuming the
+    /// last FFT_SIZE samples ending at t = frame / fps. Returns detected BPM.
+    fn run(fps: f32, bpm: f32, glitch: bool, secs: f32) -> f32 {
+        let sig = synth(secs, bpm, glitch);
+        let mut analyzer = AudioAnalyzer::with_config(SR, DetectionConfig::default());
+        let mut out_bpm = 0.0;
+        let frames = (secs * fps) as usize;
+        let frame_dt = 1.0 / fps;
+        for f in 0..frames {
+            let end = ((f + 1) as f32 / fps * SR) as usize;
+            let start = end.saturating_sub(FFT_SIZE);
+            let window = &sig[start..end];
+            let a = analyzer.analyze(window, frame_dt);
+            out_bpm = a.bpm;
+        }
+        out_bpm
+    }
+
+    #[test]
+    fn probe_bpm_at_various_frame_rates() {
+        for fps in [60.0f32, 95.0, 120.0, 144.0, 240.0] {
+            let clean = run(fps, 127.0, false, 30.0);
+            let glitchy = run(fps, 127.0, true, 30.0);
+            println!("PROBE fps={fps:>5} clean_bpm={clean:.1} glitch_bpm={glitchy:.1}");
+        }
     }
 }

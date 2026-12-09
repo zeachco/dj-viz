@@ -194,11 +194,12 @@ fn model(app: &App) -> Model {
 /// Period of the feedback-zoom sine oscillation, in seconds.
 const SINE_ZOOM_PERIOD_SECS: f32 = 30.0;
 
-fn update(app: &App, model: &mut Model, _update: Update) {
+fn update(app: &App, model: &mut Model, update: Update) {
     let samples = model.source.stream();
 
-    // Analyze audio (single FFT for all visualizations)
-    let analysis = model.analyzer.analyze(&samples);
+    // Analyze audio (single FFT for all visualizations) with the real frame
+    // time: the loop runs at the display refresh rate, not 60 fps.
+    let analysis = model.analyzer.analyze(&samples, update.since_last.as_secs_f32());
 
     // Store for use in key handlers
     model.last_analysis = analysis.clone();
