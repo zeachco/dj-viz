@@ -90,6 +90,8 @@ struct Model {
     phase_offset: f32,
     prev_energy: f32,
     last_analysis: AudioAnalysis,
+    /// Real seconds accumulated since the last audio analysis run.
+    analysis_accum: f32,
     /// Track shift key state from raw events (more reliable than app.keys.mods)
     shift_held: bool,
     /// Manages Rhai scripted visualizations
@@ -172,6 +174,7 @@ fn model(app: &App) -> Model {
         phase_offset: 0.0,
         prev_energy: 0.0,
         last_analysis: AudioAnalysis::default(),
+        analysis_accum: 0.0,
         shift_held: false,
         script_manager,
     };
@@ -195,11 +198,26 @@ fn model(app: &App) -> Model {
 const SINE_ZOOM_PERIOD_SECS: f32 = 30.0;
 
 fn update(app: &App, model: &mut Model, update: Update) {
-    let samples = model.source.stream();
-
-    // Analyze audio (single FFT for all visualizations) with the real frame
-    // time: the loop runs at the display refresh rate, not 60 fps.
-    let analysis = model.analyzer.analyze(&samples, update.since_last.as_secs_f32());
+    // Run audio analysis at ~60 Hz. Every detection constant (BPM tracking,
+    // kick detector, auto-gain, band smoothing) is tuned for 60 fps. The loop
+    // runs at the display refresh rate (nannou RefreshSync), so on a 120/240 Hz
+    // monitor it is much faster and those constants would run too fast. The
+    // render still runs every frame with the latest analysis; holding analysis
+    // values for one extra frame is not visible.
+    const ANALYSIS_INTERVAL: f32 = 1.0 / 60.0;
+    let analysis = {
+        model.analysis_accum += update.since_last.as_secs_f32();
+        if model.analysis_accum >= ANALYSIS_INTERVAL * 0.85 {
+            // Analyze with the real accumulated time as dt.
+            let dt = model.analysis_accum;
+            model.analysis_accum = 0.0;
+            let samples = model.source.stream();
+            model.analyzer.analyze(&samples, dt)
+        } else {
+            // Not due yet: reuse the previous analysis.
+            model.last_analysis.clone()
+        }
+    };
 
     // Store for use in key handlers
     model.last_analysis = analysis.clone();

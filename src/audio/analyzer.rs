@@ -178,7 +178,7 @@ pub struct AudioAnalyzer {
     frame_time: f32,           // Accumulated time for timestamping
     prev_bass_energy: f32,     // Previous frame's bass energy for onset detection
     bass_energy_avg: f32,      // Running average of bass energy for threshold
-    low_bass_frames: u32,      // Frames with low bass (for break detection)
+    low_bass_secs: f32,        // Real seconds of low bass (for break detection)
 
     // Dominant band detection
     dominant_band: usize,           // Current dominant band index
@@ -266,7 +266,7 @@ impl AudioAnalyzer {
             frame_time: 0.0,
             prev_bass_energy: 0.0,
             bass_energy_avg: 0.0,
-            low_bass_frames: 0,
+            low_bass_secs: 0.0,
             dominant_band: 0,
             last_dominant_update_time: 0.0,
             last_mark: 600, // Start at max (10 seconds at 60fps)
@@ -455,7 +455,7 @@ impl AudioAnalyzer {
         // BPM detection using bass onset detection
         // Use sub-bass + bass bands for beat detection (where kick drums live)
         let bass_energy = (bands_raw[0] + bands_raw[1]) / 2.0;
-        self.update_bpm(bass_energy);
+        self.update_bpm(bass_energy, dt);
         self.prev_bass_energy = bass_energy;
 
         // Update dominant band (max once per second)
@@ -588,26 +588,31 @@ impl AudioAnalyzer {
     /// BPM detection from bass onsets: break freezing, onset counting,
     /// median-interval BPM, confidence smoothing, and lock.
     ///
-    /// Called once per frame with the current bass energy (sub-bass + bass average).
-    fn update_bpm(&mut self, bass_energy: f32) {
-        // Update running average of bass energy (very slow adaptation for stability)
-        const BASS_AVG_DECAY: f32 = 0.995; // ~3 seconds to adapt at 60fps
+    /// Called once per analysis tick with the current bass energy (sub-bass +
+    /// bass average) and the real time since the previous tick.
+    fn update_bpm(&mut self, bass_energy: f32, dt: f32) {
+        // Update running average of bass energy (very slow adaptation for
+        // stability). Time-constant form of the old 0.995-per-frame decay at
+        // 60 fps (~3.2 s), so the rate does not depend on the frame rate.
+        const BASS_AVG_TAU: f32 = 3.2;
+        let avg_alpha = 1.0 - (-dt / BASS_AVG_TAU).exp();
         self.bass_energy_avg =
-            self.bass_energy_avg * BASS_AVG_DECAY + bass_energy * (1.0 - BASS_AVG_DECAY);
+            self.bass_energy_avg * (1.0 - avg_alpha) + bass_energy * avg_alpha;
 
-        // Track low bass periods (breaks in techno)
+        // Track low bass periods (breaks in techno), in real seconds.
         const LOW_BASS_THRESHOLD: f32 = 0.15; // Bass below this = likely in a break
-        const BREAK_FRAMES: u32 = 30; // ~0.5 sec of low bass = break
+        const BREAK_SECS: f32 = 0.5; // 0.5 s of low bass = break (was 30 frames at 60 fps)
         if bass_energy < LOW_BASS_THRESHOLD {
-            self.low_bass_frames = self.low_bass_frames.saturating_add(1);
+            self.low_bass_secs += dt;
         } else {
-            self.low_bass_frames = self.low_bass_frames.saturating_sub(2); // Faster recovery
+            // Faster recovery (was -2 frames per normal frame)
+            self.low_bass_secs = (self.low_bass_secs - 2.0 * dt).max(0.0);
         }
 
         // During breaks: freeze BPM updates and use the locked value (or the
         // smoothed one if there is no lock yet). This prevents BPM drift when
         // kicks drop out.
-        if self.low_bass_frames > BREAK_FRAMES {
+        if self.low_bass_secs > BREAK_SECS {
             if self.locked_bpm > 0.0 {
                 self.smoothed_bpm = self.locked_bpm;
             }
@@ -958,10 +963,12 @@ mod bpm_probe_tests {
 
     #[test]
     fn probe_bpm_at_various_frame_rates() {
-        for fps in [60.0f32, 95.0, 120.0, 144.0, 240.0] {
-            let clean = run(fps, 127.0, false, 30.0);
-            let glitchy = run(fps, 127.0, true, 30.0);
-            println!("PROBE fps={fps:>5} clean_bpm={clean:.1} glitch_bpm={glitchy:.1}");
+        for bpm in [92.0f32, 127.0] {
+            for fps in [60.0f32, 95.0, 120.0, 144.0, 180.0, 240.0] {
+                let clean = run(fps, bpm, false, 30.0);
+                let glitchy = run(fps, bpm, true, 30.0);
+                println!("PROBE true={bpm:.0} fps={fps:>5} clean_bpm={clean:.1} glitch_bpm={glitchy:.1}");
+            }
         }
     }
 }
