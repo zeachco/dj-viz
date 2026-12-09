@@ -18,6 +18,7 @@ pub mod particle_nebula;
 pub mod psychedelic_spiral;
 pub mod scripted;
 pub mod shuffling_skeletons;
+pub mod skeleton_color;
 pub mod solar_beat;
 pub mod spectro_road;
 pub mod spiral_tunnel;
