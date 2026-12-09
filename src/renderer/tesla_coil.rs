@@ -4,6 +4,7 @@
 //! audio frequencies.
 
 use super::Visualization;
+use crate::utils::hsv_to_rgb;
 use nannou::prelude::*;
 use rand::Rng;
 
@@ -164,28 +165,6 @@ impl TeslaCoil {
     }
 
     /// Convert hue (0-360), saturation (0-1), value (0-1) to RGB
-    fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> (f32, f32, f32) {
-        let hue = hue % 360.0;
-        let c = value * saturation;
-        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-        let m = value - c;
-
-        let (r1, g1, b1) = if hue < 60.0 {
-            (c, x, 0.0)
-        } else if hue < 120.0 {
-            (x, c, 0.0)
-        } else if hue < 180.0 {
-            (0.0, c, x)
-        } else if hue < 240.0 {
-            (0.0, x, c)
-        } else if hue < 300.0 {
-            (x, 0.0, c)
-        } else {
-            (c, 0.0, x)
-        };
-
-        (r1 + m, g1 + m, b1 + m)
-    }
 
     /// Get lightning color based on current audio state
     fn get_lightning_color(&self, brightness: f32) -> Srgba<u8> {
@@ -201,7 +180,7 @@ impl TeslaCoil {
         // Value is the brightness
         let value = brightness.clamp(0.0, 1.0);
 
-        let (r, g, b) = Self::hsv_to_rgb(hue, saturation, value);
+        let (r, g, b) = hsv_to_rgb(hue, saturation, value);
 
         // Alpha for trail blending
         let alpha = (brightness * 200.0) as u8;
@@ -240,7 +219,7 @@ impl TeslaCoil {
 
         // Bright core that pulses with kick
         let core_brightness = 0.6 + self.kick_intensity * 0.4;
-        let (r, g, b) = Self::hsv_to_rgb(self.hue_offset, 0.3, core_brightness);
+        let (r, g, b) = hsv_to_rgb(self.hue_offset, 0.3, core_brightness);
         draw.ellipse()
             .xy(center)
             .radius(orb_radius * 0.3)

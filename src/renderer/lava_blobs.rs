@@ -4,6 +4,7 @@
 //! to bass frequencies.
 
 use super::Visualization;
+use crate::utils::hsv_to_rgb;
 use nannou::prelude::*;
 use rand::Rng;
 
@@ -116,33 +117,10 @@ impl LavaBlobs {
             let hue = (weighted_hue / total_weight) % 360.0;
             let saturation = 0.7 + self.energy * 0.3;
             let value = 0.8 + self.bass * 0.2;
-            Self::hsv_to_rgb(hue, saturation, value)
+            hsv_to_rgb(hue, saturation, value)
         } else {
             (0.0, 0.0, 0.0)
         }
-    }
-
-    fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> (f32, f32, f32) {
-        let hue = hue % 360.0;
-        let c = value * saturation;
-        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-        let m = value - c;
-
-        let (r1, g1, b1) = if hue < 60.0 {
-            (c, x, 0.0)
-        } else if hue < 120.0 {
-            (x, c, 0.0)
-        } else if hue < 180.0 {
-            (0.0, c, x)
-        } else if hue < 240.0 {
-            (0.0, x, c)
-        } else if hue < 300.0 {
-            (x, 0.0, c)
-        } else {
-            (c, 0.0, x)
-        };
-
-        (r1 + m, g1 + m, b1 + m)
     }
 
     /// Simple 2D noise function
@@ -303,7 +281,7 @@ impl Visualization for LavaBlobs {
         // Draw bright cores at blob centers
         for blob in &self.blobs {
             let hue = (blob.hue + self.hue_offset) % 360.0;
-            let (r, g, b) = Self::hsv_to_rgb(hue, 0.3, 1.0);
+            let (r, g, b) = hsv_to_rgb(hue, 0.3, 1.0);
 
             // Glow rings
             for i in 0..5 {

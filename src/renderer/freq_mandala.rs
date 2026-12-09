@@ -4,6 +4,7 @@
 //! Rotates with energy, creating a meditative geometric pattern.
 
 use super::Visualization;
+use crate::utils::hsv_to_rgba;
 use nannou::prelude::*;
 
 use crate::audio::AudioAnalysis;
@@ -45,33 +46,6 @@ impl Default for FreqMandala {
 }
 
 impl FreqMandala {
-    fn hsv_to_rgba(hue: f32, saturation: f32, value: f32, alpha: f32) -> Srgba<u8> {
-        let hue = hue % 360.0;
-        let c = value * saturation;
-        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-        let m = value - c;
-
-        let (r1, g1, b1) = if hue < 60.0 {
-            (c, x, 0.0)
-        } else if hue < 120.0 {
-            (x, c, 0.0)
-        } else if hue < 180.0 {
-            (0.0, c, x)
-        } else if hue < 240.0 {
-            (0.0, x, c)
-        } else if hue < 300.0 {
-            (x, 0.0, c)
-        } else {
-            (c, 0.0, x)
-        };
-
-        srgba(
-            ((r1 + m) * 255.0) as u8,
-            ((g1 + m) * 255.0) as u8,
-            ((b1 + m) * 255.0) as u8,
-            (alpha * 255.0) as u8,
-        )
-    }
 }
 
 impl Visualization for FreqMandala {
@@ -146,7 +120,7 @@ impl Visualization for FreqMandala {
                 let value = 0.3 + band_value * 0.5 + ring_t * 0.2;
                 let alpha = 0.2 + band_value * 0.4;
 
-                let color = Self::hsv_to_rgba(hue, saturation, value, alpha);
+                let color = hsv_to_rgba(hue, saturation, value, alpha);
 
                 // Draw segment as a curved quad (approximated with triangles)
                 let num_arc_points = 8;
@@ -179,7 +153,7 @@ impl Visualization for FreqMandala {
                 // Add highlight lines on active bands
                 if band_value > 0.3 {
                     let line_alpha = (band_value - 0.3) * 0.8;
-                    let line_color = Self::hsv_to_rgba(hue, 0.3, 0.95, line_alpha);
+                    let line_color = hsv_to_rgba(hue, 0.3, 0.95, line_alpha);
 
                     let angle = seg_angle;
                     let start = pt2(
@@ -207,7 +181,7 @@ impl Visualization for FreqMandala {
             let r = rim_radius + t * max_radius * 0.05 * (1.0 + self.bloom);
             let alpha = (1.0 - t) * 0.2 * (0.5 + self.energy);
             let hue = (self.hue_offset + t * 30.0) % 360.0;
-            let color = Self::hsv_to_rgba(hue, 0.5, 0.8, alpha);
+            let color = hsv_to_rgba(hue, 0.5, 0.8, alpha);
 
             draw.ellipse()
                 .xy(center)
@@ -226,7 +200,7 @@ impl Visualization for FreqMandala {
             let r = core_radius * (1.0 - t * 0.7);
             let hue = (self.hue_offset + t * 45.0 + 180.0) % 360.0;
             let alpha = (1.0 - t) * 0.5;
-            let color = Self::hsv_to_rgba(hue, 0.7, 0.9, alpha);
+            let color = hsv_to_rgba(hue, 0.7, 0.9, alpha);
 
             draw.ellipse().xy(center).radius(r).color(color);
         }
@@ -249,7 +223,7 @@ impl Visualization for FreqMandala {
 
             let hue = (seg as f32 / NUM_SEGMENTS as f32 * 360.0 + self.hue_offset + 60.0) % 360.0;
             let alpha = 0.4 + band_value * 0.4;
-            let color = Self::hsv_to_rgba(hue, 0.8, 0.8, alpha);
+            let color = hsv_to_rgba(hue, 0.8, 0.8, alpha);
 
             let points = vec![
                 pt2(center.x + base_offset_x, center.y + base_offset_y),

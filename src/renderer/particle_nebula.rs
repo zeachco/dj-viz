@@ -4,6 +4,7 @@
 //! swirling with mid energy.
 
 use super::Visualization;
+use crate::utils::hsv_to_rgba;
 use nannou::prelude::*;
 use rand::Rng;
 
@@ -86,33 +87,6 @@ impl Default for ParticleNebula {
 }
 
 impl ParticleNebula {
-    fn hsv_to_rgba(hue: f32, saturation: f32, value: f32, alpha: f32) -> Srgba<u8> {
-        let hue = hue % 360.0;
-        let c = value * saturation;
-        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-        let m = value - c;
-
-        let (r1, g1, b1) = if hue < 60.0 {
-            (c, x, 0.0)
-        } else if hue < 120.0 {
-            (x, c, 0.0)
-        } else if hue < 180.0 {
-            (0.0, c, x)
-        } else if hue < 240.0 {
-            (0.0, x, c)
-        } else if hue < 300.0 {
-            (x, 0.0, c)
-        } else {
-            (c, 0.0, x)
-        };
-
-        srgba(
-            ((r1 + m) * 255.0) as u8,
-            ((g1 + m) * 255.0) as u8,
-            ((b1 + m) * 255.0) as u8,
-            (alpha * 255.0) as u8,
-        )
-    }
 }
 
 impl Visualization for ParticleNebula {
@@ -194,7 +168,7 @@ impl Visualization for ParticleNebula {
                     let y2 = center.y + r2 * angle2.sin() * 0.6 + p2.z_offset * max_radius * 0.3;
 
                     let hue = (p1.hue + self.hue_offset) % 360.0;
-                    let color = Self::hsv_to_rgba(hue, 0.5, 0.6, line_alpha);
+                    let color = hsv_to_rgba(hue, 0.5, 0.6, line_alpha);
 
                     draw.line()
                         .start(pt2(x1, y1))
@@ -223,14 +197,14 @@ impl Visualization for ParticleNebula {
             let value = 0.4 + depth_factor * 0.3 + self.bass * 0.3;
             let alpha = 0.4 + depth_factor * 0.3;
 
-            let color = Self::hsv_to_rgba(hue, saturation, value, alpha);
+            let color = hsv_to_rgba(hue, saturation, value, alpha);
 
             // Draw particle with glow
             let glow_size = particle.size * 2.0;
             draw.ellipse()
                 .x_y(x, y)
                 .w_h(glow_size, glow_size)
-                .color(Self::hsv_to_rgba(hue, saturation * 0.5, value * 0.5, alpha * 0.3));
+                .color(hsv_to_rgba(hue, saturation * 0.5, value * 0.5, alpha * 0.3));
 
             draw.ellipse()
                 .x_y(x, y)
@@ -245,7 +219,7 @@ impl Visualization for ParticleNebula {
             let r = core_radius * (1.0 - t * 0.8);
             let hue = (self.hue_offset + t * 30.0) % 360.0;
             let alpha = (1.0 - t) * 0.2;
-            let color = Self::hsv_to_rgba(hue, 0.4, 0.8, alpha);
+            let color = hsv_to_rgba(hue, 0.4, 0.8, alpha);
 
             draw.ellipse()
                 .xy(center)
